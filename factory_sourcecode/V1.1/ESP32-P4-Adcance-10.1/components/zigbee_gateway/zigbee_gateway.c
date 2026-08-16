@@ -321,6 +321,10 @@ static void zigbee_task(void *pvParameters)
 
     ESP_ERROR_CHECK(esp_zigbee_init(&config));
 
+    /* Allow standard Zigbee 3.0 battery devices (Tuya, Sonoff, Aqara) */
+    esp_zb_secur_link_key_exchange_required_set(false);
+    esp_zb_secur_ic_only_enable(false);
+
     /* Register core ZCL action handler for button press and sensor events */
     esp_zb_core_action_handler_register(zb_action_handler);
 
