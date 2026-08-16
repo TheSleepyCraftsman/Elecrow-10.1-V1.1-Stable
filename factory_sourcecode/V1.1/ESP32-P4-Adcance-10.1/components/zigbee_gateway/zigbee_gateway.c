@@ -45,6 +45,73 @@ static void start_commissioning_wrapper(uint8_t mode_mask)
     esp_zb_bdb_start_top_level_commissioning(mode_mask);
 }
 
+static void bind_device_clusters(uint16_t short_addr, esp_zb_ieee_addr_t ieee_addr)
+{
+    esp_zb_ieee_addr_t coord_ieee = { 0 };
+    esp_zb_get_long_address(coord_ieee);
+
+    uint16_t clusters[] = {
+        ESP_ZB_ZCL_CLUSTER_ID_ON_OFF,
+        ESP_ZB_ZCL_CLUSTER_ID_LEVEL_CONTROL,
+        0x0012,
+        ESP_ZB_ZCL_CLUSTER_ID_IAS_ZONE,
+        0xEF00,
+        0xE001
+    };
+
+    for (uint8_t ep = 1; ep <= 4; ep++) {
+        for (int c = 0; c < sizeof(clusters) / sizeof(clusters[0]); c++) {
+            esp_zb_zdo_bind_req_param_t bind_req = { 0 };
+            memcpy(bind_req.src_address, ieee_addr, sizeof(esp_zb_ieee_addr_t));
+            bind_req.src_endp = ep;
+            bind_req.cluster_id = clusters[c];
+            bind_req.dst_addr_mode = ESP_ZB_ZDO_BIND_DST_ADDR_MODE_64_BIT_EXTENDED;
+            memcpy(bind_req.dst_address_u.addr_long, coord_ieee, sizeof(esp_zb_ieee_addr_t));
+            bind_req.dst_endp = 1;
+            bind_req.req_dst_addr = short_addr;
+
+            esp_zb_zdo_device_bind_req(&bind_req, NULL, NULL);
+        }
+    }
+    ESP_LOGI(TAG, "Sent cluster binding requests to device 0x%04X (EP 1-4)", short_addr);
+}
+
+static void register_coordinator_endpoints(void)
+{
+    esp_zb_ep_list_t *ep_list = esp_zb_ep_list_create();
+
+    /* Create cluster list for Endpoint 1 */
+    esp_zb_cluster_list_t *cluster_list = esp_zb_zcl_cluster_list_create();
+
+    /* Basic Server */
+    esp_zb_basic_cluster_cfg_t basic_cfg = {
+        .power_source = ESP_ZB_ZCL_BASIC_POWER_SOURCE_MAINS_SINGLE_PHASE,
+    };
+    esp_zb_cluster_list_add_basic_cluster(cluster_list, esp_zb_basic_cluster_create(&basic_cfg), ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
+
+    /* Identify Server */
+    esp_zb_identify_cluster_cfg_t identify_cfg = {
+        .identify_time = 0,
+    };
+    esp_zb_cluster_list_add_identify_cluster(cluster_list, esp_zb_identify_cluster_create(&identify_cfg), ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
+
+    /* On/Off Server & Client */
+    esp_zb_on_off_cluster_cfg_t on_off_cfg = { .on_off = false };
+    esp_zb_cluster_list_add_on_off_cluster(cluster_list, esp_zb_on_off_cluster_create(&on_off_cfg), ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
+    esp_zb_cluster_list_add_on_off_cluster(cluster_list, esp_zb_on_off_cluster_create(NULL), ESP_ZB_ZCL_CLUSTER_CLIENT_ROLE);
+
+    esp_zb_endpoint_config_t ep_config = {
+        .endpoint = 1,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_REMOTE_CONTROL_DEVICE_ID,
+        .app_device_version = 0,
+    };
+
+    esp_zb_ep_list_add_ep(ep_list, cluster_list, ep_config);
+    esp_zb_device_register(ep_list);
+    ESP_LOGI(TAG, "Registered Coordinator Gateway endpoint 1 with standard cluster support");
+}
+
 /* ------------------------------------------------------------------ */
 /*  Zigbee stack signal handler                                          */
 /* ------------------------------------------------------------------ */
@@ -129,6 +196,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_message)
             }
             xSemaphoreGive(s_device_mutex);
         }
+        bind_device_clusters(dev->device_short_addr, dev->ieee_addr);
         break;
     }
 
@@ -260,6 +328,7 @@ static void zigbee_task(void *pvParameters)
     /* Use all channels (11-26), let stack pick the best */
     esp_zb_set_channel_mask(ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK);
 
+    register_coordinator_endpoints();
     ESP_LOGI(TAG, "Starting Zigbee coordinator on UART2 TX=%d RX=%d", 53, 54);
     ESP_ERROR_CHECK(esp_zb_start(false));
     esp_zb_stack_main_loop();
