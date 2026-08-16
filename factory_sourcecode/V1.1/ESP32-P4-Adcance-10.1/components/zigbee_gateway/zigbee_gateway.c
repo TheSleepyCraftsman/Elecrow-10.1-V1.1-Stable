@@ -12,6 +12,8 @@
  */
 
 #include "zigbee_gateway.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "esp_log.h"
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
@@ -40,6 +42,42 @@ static uint8_t         s_device_count = 0;
 static SemaphoreHandle_t s_device_mutex = NULL;
 
 static zb_gw_device_joined_cb_t s_join_cb  = NULL;
+#define ZB_GW_NVS_NAMESPACE "zb_gw_devs"
+#define ZB_GW_NVS_KEY_COUNT "count"
+#define ZB_GW_NVS_KEY_DEVS  "devices"
+
+static void save_devices_to_nvs(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open(ZB_GW_NVS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK) {
+        nvs_set_u8(handle, ZB_GW_NVS_KEY_COUNT, s_device_count);
+        if (s_device_count > 0) {
+            nvs_set_blob(handle, ZB_GW_NVS_KEY_DEVS, s_devices, sizeof(zb_gw_device_t) * s_device_count);
+        } else {
+            nvs_erase_key(handle, ZB_GW_NVS_KEY_DEVS);
+        }
+        nvs_commit(handle);
+        nvs_close(handle);
+        ESP_LOGI(TAG, "Saved %d paired devices to NVS", s_device_count);
+    }
+}
+
+static void load_devices_from_nvs(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open(ZB_GW_NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+        uint8_t count = 0;
+        if (nvs_get_u8(handle, ZB_GW_NVS_KEY_COUNT, &count) == ESP_OK && count > 0 && count <= ZB_GW_MAX_DEVICES) {
+            size_t size = sizeof(zb_gw_device_t) * count;
+            if (nvs_get_blob(handle, ZB_GW_NVS_KEY_DEVS, s_devices, &size) == ESP_OK) {
+                s_device_count = count;
+                ESP_LOGI(TAG, "Loaded %d paired devices from NVS", s_device_count);
+            }
+        }
+        nvs_close(handle);
+    }
+}
+
 static zb_gw_device_left_cb_t   s_leave_cb = NULL;
 
 static void start_commissioning_wrapper(uint8_t mode_mask)
@@ -196,6 +234,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_message)
                          dev->device_short_addr);
                 if (s_join_cb) s_join_cb(d);
             }
+            save_devices_to_nvs();
             xSemaphoreGive(s_device_mutex);
         }
         break;
@@ -382,6 +421,7 @@ esp_err_t zigbee_gateway_start(void)
 
     memset(s_devices, 0, sizeof(s_devices));
     s_device_count = 0;
+    load_devices_from_nvs();
 
     BaseType_t ret = xTaskCreatePinnedToCore(zigbee_task, "zigbee_gw", 8192, NULL,
                                              5, NULL, 1);
