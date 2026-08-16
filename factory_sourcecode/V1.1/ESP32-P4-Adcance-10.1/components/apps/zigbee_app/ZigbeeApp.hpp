@@ -42,6 +42,7 @@ private:
 
     lv_timer_t *_update_timer;
     int _pairing_remaining_sec;
+    uint8_t _cached_device_count;
 
     static void pair_btn_event_cb(lv_event_t *e);
     static void refresh_btn_event_cb(lv_event_t *e);

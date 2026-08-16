@@ -4,6 +4,14 @@
 
 static const char *TAG = "ZigbeeApp";
 
+static volatile bool s_devices_dirty = false;
+
+static void on_device_joined_cb(const zb_gw_device_t *device)
+{
+    s_devices_dirty = true;
+    ESP_LOGI(TAG, "Device join callback triggered for 0x%04X", device ? device->short_addr : 0);
+}
+
 LV_IMG_DECLARE(img_app_zigbee);
 
 ZigbeeApp::ZigbeeApp():
@@ -34,6 +42,7 @@ ZigbeeApp::~ZigbeeApp()
 bool ZigbeeApp::init(void)
 {
     ESP_LOGI(TAG, "ZigbeeApp init");
+    zigbee_gateway_set_join_callback(on_device_joined_cb);
     return true;
 }
 
@@ -43,6 +52,7 @@ bool ZigbeeApp::run(void)
     _width = area.x2 - area.x1;
     _height = area.y2 - area.y1;
     _is_running = true;
+    _cached_device_count = 0xFF;
 
     /* Main visual container with sleek dark background */
     _main_cont = lv_obj_create(lv_scr_act());
@@ -209,6 +219,17 @@ void ZigbeeApp::updateStatus(void)
     }
     if (_panid_badge) {
         lv_label_set_text_fmt(_panid_badge, "PAN ID 0x%04X", zigbee_gateway_get_pan_id());
+    }
+
+    /* Check if devices joined or count changed to update screen instantly */
+    uint8_t current_count = 0;
+    zb_gw_device_t dev_temp[ZB_GW_MAX_DEVICES];
+    if (zigbee_gateway_get_devices(dev_temp, &current_count) == ESP_OK) {
+        if (s_devices_dirty || current_count != _cached_device_count) {
+            s_devices_dirty = false;
+            _cached_device_count = current_count;
+            refreshDeviceList();
+        }
     }
 
     if (_pairing_remaining_sec > 0) {
