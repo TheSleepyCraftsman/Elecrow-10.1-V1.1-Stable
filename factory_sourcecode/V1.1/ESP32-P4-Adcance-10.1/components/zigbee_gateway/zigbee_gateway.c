@@ -196,7 +196,6 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_message)
             }
             xSemaphoreGive(s_device_mutex);
         }
-        bind_device_clusters(dev->device_short_addr, dev->ieee_addr);
         break;
     }
 
