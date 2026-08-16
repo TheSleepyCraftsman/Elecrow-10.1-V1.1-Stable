@@ -141,6 +141,82 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_message)
 }
 
 /* ------------------------------------------------------------------ */
+/*  ZCL Action / Button Event Handler                                */
+/* ------------------------------------------------------------------ */
+
+static esp_err_t zb_action_handler(esp_zb_core_action_callback_id_t callback_id, const void *message)
+{
+    switch (callback_id) {
+    case ESP_ZB_CORE_REPORT_ATTR_CB_ID: {
+        esp_zb_zcl_report_attr_message_t *msg = (esp_zb_zcl_report_attr_message_t *)message;
+        if (msg) {
+            uint32_t val = 0;
+            if (msg->attribute.data.size > 0 && msg->attribute.data.size <= 4 && msg->attribute.data.value) {
+                memcpy(&val, msg->attribute.data.value, msg->attribute.data.size);
+            }
+            ESP_LOGI("ZB_BTN", "==================================================");
+            ESP_LOGI("ZB_BTN", "🟢 [ZIGBEE EVENT] Device: 0x%04X, Endpoint: %d",
+                     msg->src_address.u.short_addr, msg->src_endpoint);
+            ESP_LOGI("ZB_BTN", "   Cluster: 0x%04X, Attribute: 0x%04X, Value: %lu (0x%lX)",
+                     msg->cluster, msg->attribute.id, val, val);
+
+            if (msg->cluster == 0x0006) {
+                ESP_LOGI("ZB_BTN", "👉 Button %d Pressed! (On/Off Toggle, val=%lu)", msg->src_endpoint, val);
+            } else if (msg->cluster == 0x0012) {
+                const char *action_str = (val == 1) ? "Single Click" :
+                                         (val == 2) ? "Double Click" :
+                                         (val == 3) ? "Long Press / Hold" : "Press Event";
+                ESP_LOGI("ZB_BTN", "👉 Button %d Event: [%s] (Multistate Input=%lu)",
+                         msg->src_endpoint, action_str, val);
+            } else if (msg->cluster == 0x0001) {
+                ESP_LOGI("ZB_BTN", "🔋 Battery Report from Device 0x%04X (Attr: 0x%04X, Val: %lu)",
+                         msg->src_address.u.short_addr, msg->attribute.id, val);
+            }
+            ESP_LOGI("ZB_BTN", "==================================================");
+        }
+        break;
+    }
+    case ESP_ZB_CORE_CMD_CUSTOM_CLUSTER_REQ_CB_ID: {
+        esp_zb_zcl_custom_cluster_command_message_t *msg = (esp_zb_zcl_custom_cluster_command_message_t *)message;
+        if (msg) {
+            ESP_LOGI("ZB_BTN", "==================================================");
+            ESP_LOGI("ZB_BTN", "🟢 [SCENE / BUTTON COMMAND] Device: 0x%04X, Endpoint: %d",
+                     msg->info.src_address.u.short_addr, msg->info.src_endpoint);
+            ESP_LOGI("ZB_BTN", "   Cluster: 0x%04X, Command: 0x%02X, DataLen: %d",
+                     msg->info.cluster, msg->info.command.id, msg->data.size);
+            if (msg->data.size > 0 && msg->data.value) {
+                ESP_LOG_BUFFER_HEX_LEVEL("   Raw Payload", msg->data.value, msg->data.size, ESP_LOG_INFO);
+            }
+            ESP_LOGI("ZB_BTN", "==================================================");
+        }
+        break;
+    }
+    case ESP_ZB_CORE_CMD_IAS_ZONE_ZONE_STATUS_CHANGE_NOT_ID: {
+        esp_zb_zcl_ias_zone_status_change_notification_message_t *msg =
+            (esp_zb_zcl_ias_zone_status_change_notification_message_t *)message;
+        if (msg) {
+            ESP_LOGI("ZB_BTN", "🟢 [IAS ZONE TRIGGER] Device: 0x%04X, ZoneStatus: 0x%04X",
+                     msg->info.src_address.u.short_addr, msg->zone_status);
+        }
+        break;
+    }
+    case ESP_ZB_CORE_CMD_DEFAULT_RESP_CB_ID: {
+        esp_zb_zcl_cmd_default_resp_message_t *msg = (esp_zb_zcl_cmd_default_resp_message_t *)message;
+        if (msg) {
+            ESP_LOGD("ZB_BTN", "ZCL Default Resp: Dev 0x%04X, EP %d, Cluster 0x%04X, Cmd 0x%02X, Status 0x%02X",
+                     msg->info.src_address.u.short_addr, msg->info.src_endpoint,
+                     msg->info.cluster, msg->resp_to_cmd, msg->status_code);
+        }
+        break;
+    }
+    default:
+        ESP_LOGD("ZB_BTN", "ZCL Action ID: 0x%04X", callback_id);
+        break;
+    }
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /*  Zigbee task                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -177,6 +253,9 @@ static void zigbee_task(void *pvParameters)
     };
 
     ESP_ERROR_CHECK(esp_zigbee_init(&config));
+
+    /* Register core ZCL action handler for button press and sensor events */
+    esp_zb_core_action_handler_register(zb_action_handler);
 
     /* Use all channels (11-26), let stack pick the best */
     esp_zb_set_channel_mask(ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK);
