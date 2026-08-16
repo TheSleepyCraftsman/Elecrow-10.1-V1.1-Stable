@@ -22,6 +22,8 @@
 #if CONFIG_ZIGBEE_GATEWAY_ENABLED
 
 #include "esp_zigbee_core.h"
+#include "ezbee/zcl/zcl_core.h"
+#include "ezbee/zcl/zcl_common.h"
 
 static const char *TAG = "ZB_GW";
 
@@ -208,6 +210,33 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_message)
 }
 
 /* ------------------------------------------------------------------ */
+/*  Raw ZCL Packet Sniffer Handler                                   */
+/* ------------------------------------------------------------------ */
+
+static bool zb_raw_frame_handler(const ezb_zcl_raw_frame_t *raw_frame)
+{
+    if (!raw_frame || !raw_frame->header) {
+        return false;
+    }
+
+    const ezb_zcl_cmd_hdr_t *hdr = raw_frame->header;
+    uint16_t short_addr = hdr->src_addr.u.short_addr;
+    uint8_t ep = hdr->src_ep;
+    uint16_t cluster = hdr->cluster_id;
+    uint8_t cmd = hdr->cmd_id;
+
+    ESP_LOGI("ZB_BTN", "==================================================");
+    ESP_LOGI("ZB_BTN", "🟢 [BUTTON / PACKET EVENT] Dev: 0x%04X, EP: %d, Cluster: 0x%04X, Cmd: 0x%02X, RSSI: %d dBm",
+             short_addr, ep, cluster, cmd, hdr->rssi);
+    if (raw_frame->payload_length > 0 && raw_frame->payload) {
+        ESP_LOG_BUFFER_HEX_LEVEL("   Raw Payload", raw_frame->payload, raw_frame->payload_length, ESP_LOG_INFO);
+    }
+    ESP_LOGI("ZB_BTN", "==================================================");
+
+    return false;
+}
+
+/* ------------------------------------------------------------------ */
 /*  ZCL Action / Button Event Handler                                */
 /* ------------------------------------------------------------------ */
 
@@ -324,6 +353,9 @@ static void zigbee_task(void *pvParameters)
     /* Allow standard Zigbee 3.0 battery devices (Tuya, Sonoff, Aqara) */
     esp_zb_secur_link_key_exchange_required_set(false);
     esp_zb_secur_ic_only_enable(false);
+
+    /* Register raw ZCL frame sniffer to capture all button presses */
+    ezb_zcl_raw_command_handler_register(zb_raw_frame_handler);
 
     /* Register core ZCL action handler for button press and sensor events */
     esp_zb_core_action_handler_register(zb_action_handler);
