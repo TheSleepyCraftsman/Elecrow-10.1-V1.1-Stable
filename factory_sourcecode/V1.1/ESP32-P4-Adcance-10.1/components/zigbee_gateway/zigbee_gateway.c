@@ -96,14 +96,32 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_message)
             (esp_zb_zdo_signal_device_annce_params_t *)
             esp_zb_app_signal_get_params(p_sg_p);
 
-        ESP_LOGI(TAG, "Device joined: short=0x%04x", dev->device_short_addr);
+        ESP_LOGI(TAG, "Device joined: short=0x%04x, IEEE: %02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x",
+                 dev->device_short_addr,
+                 dev->ieee_addr[7], dev->ieee_addr[6], dev->ieee_addr[5], dev->ieee_addr[4],
+                 dev->ieee_addr[3], dev->ieee_addr[2], dev->ieee_addr[1], dev->ieee_addr[0]);
 
-        /* Register the device */
+        /* Register or update existing device */
         if (xSemaphoreTake(s_device_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-            if (s_device_count < ZB_GW_MAX_DEVICES) {
+            bool found = false;
+            for (int i = 0; i < s_device_count; i++) {
+                if (s_devices[i].short_addr == dev->device_short_addr ||
+                    memcmp(s_devices[i].ieee_addr, dev->ieee_addr, 8) == 0) {
+                    s_devices[i].short_addr = dev->device_short_addr;
+                    memcpy(s_devices[i].ieee_addr, dev->ieee_addr, 8);
+                    s_devices[i].online = true;
+                    s_devices[i].endpoint = 1;
+                    found = true;
+                    if (s_join_cb) s_join_cb(&s_devices[i]);
+                    break;
+                }
+            }
+            if (!found && s_device_count < ZB_GW_MAX_DEVICES) {
                 zb_gw_device_t *d = &s_devices[s_device_count++];
                 memset(d, 0, sizeof(*d));
                 d->short_addr = dev->device_short_addr;
+                memcpy(d->ieee_addr, dev->ieee_addr, 8);
+                d->endpoint = 1;
                 d->online = true;
                 snprintf(d->name, sizeof(d->name), "Device 0x%04x",
                          dev->device_short_addr);
