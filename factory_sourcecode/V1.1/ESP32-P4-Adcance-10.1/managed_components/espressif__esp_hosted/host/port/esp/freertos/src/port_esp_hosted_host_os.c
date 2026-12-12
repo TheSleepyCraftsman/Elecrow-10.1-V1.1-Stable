@@ -131,8 +131,12 @@ void *hosted_malloc_align(size_t size, size_t align)
 
 #if CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM
 	/* On targets where GDMA can reach PSRAM through cache (e.g. ESP32-P4),
-	 * prefer DMA-capable SPIRAM to preserve scarce internal RAM. */
-	ptr = heap_caps_aligned_alloc(align, size,
+	 * prefer DMA-capable SPIRAM to preserve scarce internal RAM.
+	 * LOCAL PATCH: the SDMMC driver rejects (ESP_ERR_INVALID_ARG) PSRAM
+	 * buffers that are not aligned to the PSRAM cache line (128 B on the
+	 * P4), which killed the SDIO link on the first Wi-Fi packet. */
+	size_t spiram_align = align < 128 ? 128 : align;
+	ptr = heap_caps_aligned_alloc(spiram_align, size,
 			MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
 #endif
 	if (!ptr) {

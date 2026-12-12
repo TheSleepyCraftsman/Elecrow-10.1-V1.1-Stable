@@ -235,33 +235,49 @@ static esp_err_t http_evt(esp_http_client_event_t *e)
     return ESP_OK;
 }
 
-/* POST json to path. Returns HTTP status, or 0 on transport error. */
-static int ha_post(const char *path, const char *json, resp_t *resp)
+/* POST json to path. Returns HTTP status, or 0 on transport error.
+ * One keep-alive connection is reused for every request (polls every 2 s
+ * would otherwise open a fresh socket each time); if it has gone stale the
+ * request is retried once on a new connection. Only ha_task calls this. */
+static esp_http_client_handle_t s_http_poll, s_http_call;
+static volatile bool s_poll_soon;
+
+static int ha_post_on(esp_http_client_handle_t *hp, const char *path, const char *json, resp_t *resp)
 {
+#define s_http (*hp)
     char url[160];
     snprintf(url, sizeof url, "%s%s", LCARS_HA_URL, path);
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .method = HTTP_METHOD_POST,
-        .timeout_ms = 5000,
-        .event_handler = http_evt,
-        .user_data = resp,
-        .buffer_size = 2048,
-        .buffer_size_tx = 1024,
-    };
-    esp_http_client_handle_t h = esp_http_client_init(&cfg);
-    if (!h) return 0;
-    char auth[320];
-    snprintf(auth, sizeof auth, "Bearer %s", LCARS_HA_TOKEN);
-    esp_http_client_set_header(h, "Authorization", auth);
-    esp_http_client_set_header(h, "Content-Type", "application/json");
-    esp_http_client_set_post_field(h, json, (int)strlen(json));
-    int status = 0;
-    esp_err_t err = esp_http_client_perform(h);
-    if (err == ESP_OK) status = esp_http_client_get_status_code(h);
-    else ESP_LOGW(TAG, "POST %s failed: %s", path, esp_err_to_name(err));
-    esp_http_client_cleanup(h);
-    return status;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!s_http) {
+            esp_http_client_config_t cfg = {
+                .url = url,
+                .method = HTTP_METHOD_POST,
+                .timeout_ms = 5000,
+                .event_handler = http_evt,
+                .buffer_size = 2048,
+                .buffer_size_tx = 1024,
+                .keep_alive_enable = true,
+            };
+            s_http = esp_http_client_init(&cfg);
+            if (!s_http) return 0;
+            char auth[320];
+            snprintf(auth, sizeof auth, "Bearer %s", LCARS_HA_TOKEN);
+            esp_http_client_set_header(s_http, "Authorization", auth);
+            esp_http_client_set_header(s_http, "Content-Type", "application/json");
+        } else {
+            esp_http_client_set_url(s_http, url);
+        }
+        esp_http_client_set_user_data(s_http, resp);
+        esp_http_client_set_post_field(s_http, json, (int)strlen(json));
+        if (resp) { resp->len = 0; resp->buf[0] = 0; }
+        esp_err_t err = esp_http_client_perform(s_http);
+        if (err == ESP_OK) return esp_http_client_get_status_code(s_http);
+        esp_http_client_cleanup(s_http);
+        s_http = NULL;
+        if (attempt == 1) ESP_LOGW(TAG, "POST %s failed: %s", path, esp_err_to_name(err));
+    }
+    return 0;
+#undef s_http
 }
 
 static void poll_once(void)
@@ -269,7 +285,7 @@ static void poll_once(void)
     resp_t r = { s_resp, 0, RESP_MAX };
     s_resp[0] = 0;
     int64_t t0 = esp_timer_get_time();
-    int status = ha_post("/api/template", s_body, &r);
+    int status = ha_post_on(&s_http_poll, "/api/template", s_body, &r);
     uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
 
     if (status == 200) {
@@ -277,8 +293,14 @@ static void poll_once(void)
         char *p = s_resp;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         while (k < HK_COUNT) {
+            /* HA strips trailing whitespace from the render, and Python counts
+             * \x1e as whitespace, so the last value arrives unterminated. */
             char *sep = strchr(p, '\x1e');
-            if (!sep) break;
+            if (!sep) {
+                if (k != HK_COUNT - 1) break;
+                sep = p + strlen(p);
+            }
+            bool last = *sep == 0;
             *sep = 0;
             while (*p == ' ' || *p == '\n') p++;   /* trim template whitespace */
             char *end = sep;
@@ -287,6 +309,7 @@ static void poll_once(void)
             s_val[k][VAL_LEN - 1] = 0;
             s_have[k] = true;
             k++;
+            if (last) break;
             p = sep + 1;
         }
         s_stat.polls_ok++;
@@ -329,14 +352,18 @@ static void do_call(const call_t *c)
 
     char path[64];
     snprintf(path, sizeof path, "/api/services/%s/%s", c->domain, c->service);
-    resp_t r = { s_resp, 0, RESP_MAX };
-    int status = ha_post(path, body, &r);
+    static char call_resp[512];   /* reply body is not needed; keep it small */
+    resp_t r = { call_resp, 0, sizeof call_resp };
+    int64_t t0 = esp_timer_get_time();
+    int status = ha_post_on(&s_http_call, path, body, &r);
+    s_poll_soon = true;   /* confirm the new state promptly */
     bool ok = status == 200;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (ok) s_stat.calls_ok++;
     else s_stat.calls_err++;
     xSemaphoreGive(s_lock);
-    ESP_LOGI(TAG, "%s.%s %s -> HTTP %d", c->domain, c->service, c->entities, status);
+    ESP_LOGI(TAG, "%s.%s %s -> HTTP %d (%d ms)", c->domain, c->service, c->entities, status,
+             (int)((esp_timer_get_time() - t0) / 1000));
 }
 
 static void ha_task(void *arg)
@@ -365,20 +392,26 @@ static void ha_task(void *arg)
             poll_once();
             next_poll = esp_timer_get_time() / 1000 + LCARS_HA_POLL_MS;
         }
-        now = esp_timer_get_time() / 1000;
-        int64_t wait = next_poll - now;
-        if (wait < 50) wait = 50;
-        if (wait > LCARS_HA_POLL_MS) wait = LCARS_HA_POLL_MS;
-        call_t c;
-        if (xQueueReceive(s_calls, &c, pdMS_TO_TICKS(wait)) == pdTRUE) {
-            if (s_wifi_up && configured) {
-                do_call(&c);
-                int64_t soon = esp_timer_get_time() / 1000 + LCARS_HA_AFTER_CALL_MS;
-                if (soon < next_poll) next_poll = soon;
-            } else {
-                ESP_LOGW(TAG, "Dropped %s.%s: link not ready", c.domain, c.service);
-            }
+        if (s_poll_soon) {
+            s_poll_soon = false;
+            int64_t soon = esp_timer_get_time() / 1000 + LCARS_HA_AFTER_CALL_MS;
+            if (soon < next_poll) next_poll = soon;
         }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
+/* Service calls run on their own task and connection so a tap never waits
+ * behind a template poll that is in flight. */
+static void call_task(void *arg)
+{
+    (void)arg;
+    bool configured = LCARS_HA_TOKEN[0] != 0;
+    for (;;) {
+        call_t c;
+        if (xQueueReceive(s_calls, &c, portMAX_DELAY) != pdTRUE) continue;
+        if (s_wifi_up && configured) do_call(&c);
+        else ESP_LOGW(TAG, "Dropped %s.%s: link not ready", c.domain, c.service);
     }
 }
 
@@ -401,5 +434,6 @@ esp_err_t lcars_ha_esp_start(void)
         return err;
     }
     if (xTaskCreate(ha_task, "lcars_ha", 8192, NULL, 4, NULL) != pdPASS) return ESP_ERR_NO_MEM;
+    if (xTaskCreate(call_task, "lcars_ha_call", 6144, NULL, 5, NULL) != pdPASS) return ESP_ERR_NO_MEM;
     return ESP_OK;
 }

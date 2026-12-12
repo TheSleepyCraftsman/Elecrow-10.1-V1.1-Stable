@@ -18,8 +18,34 @@
 #include "lcars_hal.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+/*
+ * Live data is re-applied on every HA poll. LVGL invalidates a label on
+ * every lv_label_set_text() even when the text is the same, and on this
+ * panel repainting large areas every 2 s shows as flicker. Route all label
+ * writes through these so unchanged text costs nothing.
+ */
+static void lbl_set(lv_obj_t *l, const char *s)
+{
+    const char *cur = lv_label_get_text(l);
+    if (cur && strcmp(cur, s) == 0) return;
+    lv_label_set_text(l, s);
+}
+
+static void lbl_fmt(lv_obj_t *l, const char *fmt, ...)
+{
+    char buf[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    lbl_set(l, buf);
+}
+#define lv_label_set_text(l, s) lbl_set((l), (s))
+#define lv_label_set_text_fmt lbl_fmt
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -117,6 +143,7 @@ static void themed(lv_obj_t *o, uint32_t col, kind_t kind)
 {
     for (int i = 0; i < s_nthemed; i++) {
         if (s_themed[i].obj == o && s_themed[i].kind == kind) {
+            if (s_themed[i].col == col) return;   /* unchanged: no redraw */
             s_themed[i].col = col;
             themed_apply(&s_themed[i]);
             return;
@@ -681,7 +708,7 @@ static void build_frame(lv_obj_t *root)
     lv_obj_add_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
 
     ui.clock = text(root, "--:--:--", F56, COL_GOLD);
-    lv_obj_align(ui.clock, LV_ALIGN_TOP_RIGHT, -8, -6);
+    lv_obj_align(ui.clock, LV_ALIGN_TOP_RIGHT, -8, 2);
     ui.stardate = text(root, "STARDATE -----.-", F20, COL_LILAC);
     lv_obj_align(ui.stardate, LV_ALIGN_TOP_RIGHT, -210, 10);
     ui.date = text(root, "----.--.--", F20, COL_SKY);
@@ -1154,7 +1181,11 @@ static void refresh_replicator(void)
     if (bed > -999) lv_label_set_text_fmt(ui.k_bed, "%d / %d%s", bed, bed_t > -999 ? bed_t : 0, u);
     else lv_label_set_text(ui.k_bed, "--");
     bool fahr = strchr(u, 'F') != NULL;
-    lv_chart_set_range(ui.chart, LV_CHART_AXIS_PRIMARY_Y, 0, fahr ? 600 : 320);
+    static int chart_max;
+    if (chart_max != (fahr ? 600 : 320)) {   /* set_range always redraws the chart */
+        chart_max = fahr ? 600 : 320;
+        lv_chart_set_range(ui.chart, LV_CHART_AXIS_PRIMARY_Y, 0, chart_max);
+    }
     if (lv_tick_elaps(ui.chart_tick) >= 5000 && noz > -999) {   /* 60 points x 5 s */
         ui.chart_tick = lv_tick_get();
         lv_chart_set_next_value(ui.chart, ui.ser_noz, (lv_coord_t)noz);
@@ -1166,8 +1197,10 @@ static void refresh_replicator(void)
         ha_txt((lcars_ha_key_t)(HK_K_ACE_1 + i), b, sizeof b);
         if (strlen(b) > 8) b[8] = 0; /* "PLA HIGH SPEED" -> "PLA HIGH" */
         lv_obj_t *l = lv_obj_get_child(ui.ace[i], 0);
-        lv_label_set_text(l, b);
-        lv_obj_center(l);
+        if (strcmp(lv_label_get_text(l), b) != 0) {
+            lv_label_set_text(l, b);
+            lv_obj_center(l);
+        }
         themed(ui.ace[i], slot == i + 1 ? COL_VIOLET : COL_TRACK, K_BG);
         themed(l, slot == i + 1 ? COL_BLACK : COL_PEACH, K_TEXT);
     }

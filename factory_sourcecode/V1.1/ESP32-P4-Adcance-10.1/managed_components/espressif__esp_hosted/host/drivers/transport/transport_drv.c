@@ -287,7 +287,9 @@ static hosted_mempool_t * transport_drv_common_mempool_create(void)
 			.pre_allocated_mem = NULL,
 			.pre_allocated_mem_size = 0,
 			.num_blocks = H_TRANSPORT_QUEUE_SIZE + MEMPOOL_PADDING,
-			.block_size = ESP_TRANSPORT_MAX_BUF_SIZE,
+			/* LOCAL PATCH: round blocks to 128 B so every block stays on a
+			 * PSRAM cache line (1600 B blocks put every other one off it). */
+			.block_size = MEMPOOL_ALIGNED(ESP_TRANSPORT_MAX_BUF_SIZE, 128),
 			.alignment_in_bytes = HOSTED_MEM_ALIGNMENT_64,
 			.malloc = transport_util_malloc,
 			.calloc = transport_util_calloc,
