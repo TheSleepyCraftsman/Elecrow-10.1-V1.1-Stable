@@ -1,3 +1,4 @@
+#include "sdkconfig.h"
 #include "ds3231.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -23,6 +24,10 @@
 #include "driver/rtc_io.h"
 #include "esp_timer.h"
 #include "zigbee_gateway.h"
+#if CONFIG_LCARS_UI_ENABLE
+#include "lcars_ui.h"
+#include "lcars_hal_esp.h"
+#endif
 
 static const char *TAG = "main";
 
@@ -92,6 +97,29 @@ void touch_detect_task(void *param)
     }
 }
 
+#if CONFIG_LCARS_UI_ENABLE
+/*
+ * LCARS HAL callbacks. They run in the LVGL task once a second, so they only
+ * read the values battery_info_task caches (no I2C here).
+ */
+static int lcars_battery_pct(void)
+{
+    if (bat_voltage == 0) {
+        return -1; /* STC8 not read yet */
+    }
+    return bat_level > 100 ? 100 : (int)bat_level;
+}
+
+static bool lcars_is_charging(void)
+{
+    return bat_state == 1 || bat_state == 2;
+}
+
+static void lcars_set_backlight(uint8_t pct)
+{
+    bsp_display_brightness_set(pct);
+}
+#endif
 
 extern "C" void app_main(void)
 {
@@ -131,6 +159,12 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "bat_level = %d %%", battery_info.bat_level);
     ESP_LOGI(TAG, "bat_state = %d", battery_info.bat_state);
     ESP_LOGI(TAG, "led_state = %d", battery_info.led_state);
+#if CONFIG_LCARS_UI_ENABLE
+    /* Seed the cached values the LCARS battery readout uses until the first poll */
+    bat_voltage = battery_info.bat_voltage;
+    bat_level   = battery_info.bat_level;
+    bat_state   = battery_info.bat_state;
+#endif
     if (battery_info.bat_voltage <= 3500 && battery_info.bat_state != 1 && battery_info.bat_state != 2) {
         ESP_LOGI(TAG, "Battery voltage low (%lu mV) and not charging, entering deep sleep...", battery_info.bat_voltage);
         vTaskDelay(100 / portTICK_PERIOD_MS);
@@ -153,6 +187,22 @@ extern "C" void app_main(void)
     }
 
 
+#if CONFIG_LCARS_UI_ENABLE
+    static const lcars_hal_esp_cbs_t lcars_cbs = {
+        .get_battery_pct = lcars_battery_pct,
+        .is_charging     = lcars_is_charging,
+        .set_backlight   = lcars_set_backlight,
+    };
+    lcars_hal_esp_init(&lcars_cbs, CONFIG_LCARS_UI_DEFAULT_BACKLIGHT);
+
+    bsp_display_lock(0);
+    /* Build on a fresh screen so the splash screen's objects stay out of the way */
+    lv_obj_t *lcars_scr = lv_obj_create(NULL);
+    lcars_ui_create(lcars_scr);
+    lv_scr_load(lcars_scr);
+    bsp_display_unlock();
+    ESP_LOGI(TAG, "LCARS console started");
+#else
     bsp_display_lock(0);
 
     ESP_Brookesia_Phone *phone = new ESP_Brookesia_Phone();
@@ -203,6 +253,7 @@ extern "C" void app_main(void)
 #endif
 
     bsp_display_unlock();
+#endif /* CONFIG_LCARS_UI_ENABLE */
 
 #if CONFIG_ZIGBEE_GATEWAY_ENABLED
     /* Delay Zigbee coordinator startup by 5s to allow UI and touch drivers to settle */

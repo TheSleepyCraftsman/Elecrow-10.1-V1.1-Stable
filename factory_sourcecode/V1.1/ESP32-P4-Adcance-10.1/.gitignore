@@ -13,3 +13,5 @@ releases/
 .cache
 *.pyc
 *.bin
+# Device flash backups
+backup/

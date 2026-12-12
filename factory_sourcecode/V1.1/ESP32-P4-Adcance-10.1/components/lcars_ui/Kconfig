@@ -1,0 +1,17 @@
+menu "LCARS console UI"
+
+    config LCARS_UI_ENABLE
+        bool "Use LCARS console instead of the ESP_Brookesia_Phone launcher"
+        default y
+        help
+            When enabled, main.cpp builds the full-screen 1024x600 LCARS
+            console (components/lcars_ui) instead of ESP_Brookesia_Phone.
+            Disable to get the original factory launcher back unchanged.
+
+    config LCARS_UI_DEFAULT_BACKLIGHT
+        int "Backlight level at boot (percent)"
+        range 5 100
+        default 70
+        depends on LCARS_UI_ENABLE
+
+endmenu
