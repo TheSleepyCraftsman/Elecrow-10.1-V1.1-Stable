@@ -255,7 +255,11 @@ static lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, uint32_t col, s
                         lv_event_cb_t cb, void *ud)
 {
     lv_obj_t *c = plain(p, x, y, w, h);
-    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    /* PRESS_LOCK (as lv_btn has): a finger that drifts off the edge while
+     * pressed still counts as a click instead of "press lost". The extended
+     * click area catches near misses just outside the drawn shape. */
+    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_set_ext_click_area(c, 6);
     switch (sh) {
     case SH_SQ:     box(c, 0, 0, w, h, col, 0); break;
     case SH_PILL:   box(c, 0, 0, w, h, col, LV_RADIUS_CIRCLE); break;
@@ -690,10 +694,44 @@ static void tab_btn_cb(lv_event_t *e)
     lcars_ui_show_tab((lcars_tab_t)(intptr_t)lv_event_get_user_data(e));
 }
 
+/* Elbow segments in the sidebar look like buttons, so make them act as
+ * ones: flash while pressed, then jump to a tab. */
+static void elbow_cb(lv_event_t *e)
+{
+    lv_obj_t *c = lv_event_get_current_target(e);
+    lv_obj_t *outer = lv_obj_get_user_data(c);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_HIT_TEST) {
+        /* only the coloured arm and bar, not the black cut-out (child 1) */
+        lv_hit_test_info_t *info = lv_event_get_param(e);
+        lv_area_t cut;
+        lv_obj_get_coords(lv_obj_get_child(c, 1), &cut);
+        info->res = !_lv_area_is_point_on(&cut, info->point, 0);
+        return;
+    }
+    if (code == LV_EVENT_PRESSED) {
+        lv_obj_set_style_bg_color(outer, lv_color_hex(COL_PRESS), 0);
+        return;
+    }
+    themed_reapply(outer);
+    if (code == LV_EVENT_CLICKED) lcars_ui_show_tab((lcars_tab_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void elbow_make_button(lv_obj_t *el, lcars_tab_t tab)
+{
+    lv_obj_add_flag(el, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_ADV_HITTEST);
+    lv_obj_add_event_cb(el, elbow_cb, LV_EVENT_HIT_TEST, (void *)(intptr_t)tab);
+    lv_obj_add_event_cb(el, elbow_cb, LV_EVENT_PRESSED, (void *)(intptr_t)tab);
+    lv_obj_add_event_cb(el, elbow_cb, LV_EVENT_RELEASED, (void *)(intptr_t)tab);
+    lv_obj_add_event_cb(el, elbow_cb, LV_EVENT_PRESS_LOST, (void *)(intptr_t)tab);
+    lv_obj_add_event_cb(el, elbow_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab);
+}
+
 static void build_frame(lv_obj_t *root)
 {
     /* --- header: ⌞ elbow + segmented bar --- */
     lv_obj_t *e1 = elbow(root, 0, 0, 470, 96, SIDE_W, BAR_H, 46, 22, COL_ORANGE, true);
+    elbow_make_button(e1, LCARS_TAB_OPS);
     ui.flash[ui.nflash++] = lv_obj_get_user_data(e1);
     lv_obj_t *l = text(e1, "LCARS 47", F20, COL_BLACK);
     lv_obj_set_pos(l, 10, 40);
@@ -716,6 +754,7 @@ static void build_frame(lv_obj_t *root)
 
     /* --- main frame: ⌜ elbow + segmented bar --- */
     lv_obj_t *e2 = elbow(root, 0, 102, 470, 74, SIDE_W, BAR_H, 46, 22, COL_PEACH, false);
+    elbow_make_button(e2, LCARS_TAB_OPS);
     ui.flash[ui.nflash++] = lv_obj_get_user_data(e2);
     l = text(e2, "02-7741", F20, COL_BLACK);
     lv_obj_set_pos(l, SIDE_W - 66, 46);
@@ -734,6 +773,7 @@ static void build_frame(lv_obj_t *root)
 
     /* --- bottom: ⌞ elbow with battery readout + bar --- */
     lv_obj_t *e3 = elbow(root, 0, 494, 470, 106, SIDE_W, BAR_H, 46, 22, COL_TAN, true);
+    elbow_make_button(e3, LCARS_TAB_SYSTEM);
     ui.flash[ui.nflash++] = lv_obj_get_user_data(e3);
     text_at(e3, "PWR", F16, COL_BLACK, 10, 6);
     ui.batt_big = text_at(e3, "---%", F34, COL_BLACK, 10, 22);
@@ -931,7 +971,7 @@ static void build_mesh(lv_obj_t *pnl)
         int x = cx + (int)(radius[kd] * cosf(ang)), y = cy + (int)(radius[kd] * sinf(ang));
         int d = kd == MESH_ROUTER ? 26 : kd == MESH_BULB ? 22 : 18;
         lv_obj_t *n = box(a, x - d / 2, y - d / 2, d, d, lqi_col(-1), LV_RADIUS_CIRCLE);
-        lv_obj_add_flag(n, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(n, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
         lv_obj_set_ext_click_area(n, 10);
         lv_obj_add_event_cb(n, mesh_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         ui.mesh_node[i] = n;
@@ -942,7 +982,7 @@ static void build_mesh(lv_obj_t *pnl)
     lv_obj_t *b = bay(pnl, 450, 8, 390, 430, COL_VIOLET, "LINK QUALITY  (0-255)");
     for (int i = 0; i < MESH_N; i++) {
         lv_obj_t *row = plain(b, 0, i * 24, 346, 23);
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
         lv_obj_add_event_cb(row, mesh_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         box(row, 0, 3, 8, 18, kind_col(LCARS_MESH[i].kind), 0);
         ui.mesh_name[i] = text_at(row, LCARS_MESH[i].name, F16, COL_PEACH, 14, 2);

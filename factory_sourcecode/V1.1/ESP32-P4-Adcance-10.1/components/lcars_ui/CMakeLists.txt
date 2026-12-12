@@ -7,4 +7,4 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "port"
     REQUIRES lvgl
-    PRIV_REQUIRES esp_timer heap esp_wifi esp_netif esp_event esp_http_client)
+    PRIV_REQUIRES esp_timer heap esp_wifi esp_netif esp_event tcp_transport json)
