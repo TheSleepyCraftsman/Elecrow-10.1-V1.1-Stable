@@ -170,9 +170,12 @@ static esp_err_t wifi_start(void)
     if (LCARS_WIFI_SSID[0]) {
         strncpy((char *)wc.sta.ssid, LCARS_WIFI_SSID, sizeof wc.sta.ssid);
         strncpy((char *)wc.sta.password, LCARS_WIFI_PASSWORD, sizeof wc.sta.password);
-        ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wc), TAG, "set_config");
     } else {
         esp_wifi_get_config(WIFI_IF_STA, &wc); /* network remembered by the C6, if any */
+    }
+    if (wc.sta.ssid[0]) {
+        wc.sta.listen_interval = 1;   /* wake on every beacon */
+        ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wc), TAG, "set_config");
     }
     strncpy(s_stat.ssid, (const char *)wc.sta.ssid, sizeof s_stat.ssid - 1);
     if (!s_stat.ssid[0]) {
@@ -181,9 +184,11 @@ static esp_err_t wifi_start(void)
     }
     ESP_LOGI(TAG, "Joining Wi-Fi \"%s\"", s_stat.ssid);
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "wifi_start");
-    /* Modem sleep makes the AP buffer our packets until the next beacon,
-     * which delayed HA replies by seconds. A wall console wants latency. */
-    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
+    /* Keep modem sleep ON (the default): WIFI_PS_NONE keeps the C6 radio
+     * fully awake and on this unit that extra load brings back display
+     * flicker. Waking on every beacon (listen_interval 1, ~100 ms) keeps
+     * reply latency low while still sleeping between beacons. */
+    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     if (ps != ESP_OK) ESP_LOGW(TAG, "esp_wifi_set_ps: %s", esp_err_to_name(ps));
     return ESP_OK;
 }
