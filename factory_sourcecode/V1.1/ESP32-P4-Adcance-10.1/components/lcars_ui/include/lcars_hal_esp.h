@@ -24,6 +24,13 @@ typedef struct {
 /* Call once before lcars_ui_create(). `cbs` is copied. */
 void lcars_hal_esp_init(const lcars_hal_esp_cbs_t *cbs, uint8_t initial_backlight_pct);
 
+/* Start Wi-Fi and the Home Assistant link (port/lcars_ha_esp.c).
+ * Credentials come from port/lcars_secrets.h (see lcars_secrets.example.h).
+ * Returns an error if Wi-Fi could not be started; the UI then shows the
+ * link as unconfigured and keeps working offline. */
+#include "esp_err.h"
+esp_err_t lcars_ha_esp_start(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,3 +15,6 @@ releases/
 *.bin
 # Device flash backups
 backup/
+
+# LCARS Wi-Fi / Home Assistant credentials
+components/lcars_ui/port/lcars_secrets.h

@@ -1,7 +1,11 @@
 /*
  * lcars_ui.c - LCARS "Picard / Deep Space" operations console
  * 1024x600, LVGL 8.4, plain C. Shared verbatim by the ESP32-P4 firmware
- * and the desktop simulator. Platform access only through lcars_hal.h.
+ * and the desktop simulator. Platform access only through lcars_hal.h
+ * (clock, battery, memory, backlight) and lcars_ha.h (Home Assistant
+ * values and service calls). Tabs follow the HA "Overview" dashboard:
+ * OPS (Home / Bridge Console), MESH (Z2M Diagnostics), HOLIDAY
+ * (Holiday Ops), REPLICATOR (Replicator Bay), SYSTEM (panel + HA link).
  *
  * Layout (pixels):
  *   header  y   0..96   : bottom-left elbow + segmented bar, title, clock
@@ -10,6 +14,7 @@
  *   content x 176..1016, y 132..570  (840 x 438), one panel per tab
  */
 #include "lcars_ui.h"
+#include "lcars_ha.h"
 #include "lcars_hal.h"
 
 #include <math.h>
@@ -376,21 +381,227 @@ static lv_obj_t *slider(lv_obj_t *p, int x, int y, int w, int h, int min, int ma
 }
 
 /* ------------------------------------------------------------------ */
+/* Home Assistant binding helpers                                      */
+/* ------------------------------------------------------------------ */
+#define HOLD_MS 4000      /* a local tap wins over HA for this long */
+#define CONFIRM_MS 3000   /* window for the second tap of a confirm button */
+
+static void upcase(char *s)
+{
+    for (; *s; s++) {
+        if (*s == '_') *s = ' ';
+        else if (*s >= 'a' && *s <= 'z') *s = (char)(*s - 32);
+    }
+}
+
+/* Value of key, upper-cased for display; "--" if unknown, "OFFLINE" if unavailable. */
+static void ha_txt(lcars_ha_key_t k, char *b, size_t n)
+{
+    if (!lcars_ha_value(k, b, n) || !b[0]) {
+        snprintf(b, n, "--");
+        return;
+    }
+    if (!strcmp(b, "unavailable") || !strcmp(b, "unknown") || !strcmp(b, "None")) {
+        snprintf(b, n, "OFFLINE");
+        return;
+    }
+    upcase(b);
+}
+
+static void ha_toggle_call(const char *entities, bool on)
+{
+    lcars_ha_service("homeassistant", on ? "turn_on" : "turn_off", entities, NULL);
+}
+
+/* Bound on/off control: an opposing pair (ON] [OFF) or a single pill. */
+typedef struct {
+    lcars_ha_key_t key;
+    const char *entities;
+    const char *name;     /* single pill: "NAME  ON" */
+    uint32_t col;
+    lv_obj_t *on, *off;   /* off == NULL: single pill */
+    lv_obj_t *state_lbl;  /* optional */
+    int8_t local;         /* -1: follow HA */
+    uint32_t local_tick;
+} tog_t;
+
+#define MAX_TOGS 32
+static tog_t s_togs[MAX_TOGS];
+static int s_ntogs;
+
+/* 1 on, 0 off, -1 unavailable / unknown */
+static int tog_state(const tog_t *t)
+{
+    if (t->local >= 0 && lv_tick_elaps(t->local_tick) < HOLD_MS) return t->local;
+    if (!lcars_ha_is_avail(t->key)) return -1;
+    return lcars_ha_is_on(t->key) ? 1 : 0;
+}
+
+static void tog_render(tog_t *t)
+{
+    int s = tog_state(t);
+    if (t->off) {
+        button_set_color(t->on, s == 1 ? t->col : dim(t->col));
+        button_set_color(t->off, s == 0 ? t->col : dim(t->col));
+    } else {
+        button_set_color(t->on, s == 1 ? t->col : s == 0 ? dim(t->col) : COL_TRACK);
+        lv_label_set_text_fmt(button_label(t->on), "%s  %s", t->name, s == 1 ? "ON" : s == 0 ? "OFF" : "OFFLINE");
+        themed(button_label(t->on), s < 0 ? COL_TAN : COL_BLACK, K_TEXT);
+    }
+    if (t->state_lbl) {
+        lv_label_set_text(t->state_lbl, s == 1 ? "ACTIVE" : s == 0 ? "STANDBY" : "OFFLINE");
+        themed(t->state_lbl, s == 1 ? COL_GREEN : s == 0 ? COL_TAN : COL_RED, K_TEXT);
+    }
+}
+
+static void tog_set(tog_t *t, bool on)
+{
+    t->local = on ? 1 : 0;
+    t->local_tick = lv_tick_get();
+    ha_toggle_call(t->entities, on);
+    tog_render(t);
+}
+
+static void tog_pair_cb(lv_event_t *e)
+{
+    tog_t *t = lv_event_get_user_data(e);
+    tog_set(t, lv_event_get_current_target(e) == t->on);
+}
+
+static void tog_single_cb(lv_event_t *e)
+{
+    tog_t *t = lv_event_get_user_data(e);
+    tog_set(t, tog_state(t) != 1);
+}
+
+static tog_t *tog_new(lcars_ha_key_t key, const char *entities, uint32_t col)
+{
+    if (s_ntogs >= MAX_TOGS) return NULL;
+    tog_t *t = &s_togs[s_ntogs++];
+    memset(t, 0, sizeof *t);
+    t->key = key;
+    t->entities = entities;
+    t->col = col;
+    t->local = -1;
+    return t;
+}
+
+/* Opposing paired control: (ON pill] caption [OFF pill) */
+static tog_t *tog_pair(lv_obj_t *p, int x, int y, int bw, int cw, int h, uint32_t col, const char *ltxt,
+                       const char *caption, const char *rtxt, lcars_ha_key_t key, const char *entities)
+{
+    tog_t *t = tog_new(key, entities, col);
+    if (!t) return NULL;
+    t->on = button(p, x, y, bw, h, col, SH_L, ltxt, F20, LV_ALIGN_LEFT_MID, tog_pair_cb, t);
+    lv_obj_t *cap = text(p, caption, F20, col);
+    lv_obj_set_width(cap, cw);
+    lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(cap, x + bw, y + (h - 24) / 2);
+    box(p, x + bw + 6, y, 4, h, dim(col), 0);
+    box(p, x + bw + cw - 10, y, 4, h, dim(col), 0);
+    t->off = button(p, x + bw + cw, y, bw, h, col, SH_R, rtxt, F20, LV_ALIGN_RIGHT_MID, tog_pair_cb, t);
+    tog_render(t);
+    return t;
+}
+
+static tog_t *tog_pill(lv_obj_t *p, int x, int y, int w, int h, uint32_t col, shape_t sh, const char *name,
+                       const lv_font_t *f, lcars_ha_key_t key, const char *entities)
+{
+    tog_t *t = tog_new(key, entities, col);
+    if (!t) return NULL;
+    t->name = name;
+    t->on = button(p, x, y, w, h, col, sh, "", f, LV_ALIGN_CENTER, tog_single_cb, t);
+    tog_render(t);
+    return t;
+}
+
+/* Two-tap confirm button for destructive actions. */
+typedef void (*confirm_fn_t)(void);
+typedef struct {
+    lv_obj_t *btn;
+    const char *label;
+    uint32_t col;
+    uint32_t armed_tick;
+    bool armed;
+    confirm_fn_t fn;
+} confirm_t;
+
+#define MAX_CONFIRMS 4
+static confirm_t s_confirms[MAX_CONFIRMS];
+static int s_nconfirms;
+
+static void confirm_render(confirm_t *c)
+{
+    button_set_color(c->btn, c->armed ? COL_WHITE : c->col);
+    lv_label_set_text(button_label(c->btn), c->armed ? "TAP AGAIN TO CONFIRM" : c->label);
+}
+
+static void confirm_cb(lv_event_t *e)
+{
+    confirm_t *c = lv_event_get_user_data(e);
+    if (c->armed && lv_tick_elaps(c->armed_tick) < CONFIRM_MS) {
+        c->armed = false;
+        c->fn();
+    } else {
+        c->armed = true;
+        c->armed_tick = lv_tick_get();
+    }
+    confirm_render(c);
+}
+
+static void confirm_tick(void)
+{
+    for (int i = 0; i < s_nconfirms; i++) {
+        confirm_t *c = &s_confirms[i];
+        if (c->armed && lv_tick_elaps(c->armed_tick) >= CONFIRM_MS) {
+            c->armed = false;
+            confirm_render(c);
+        }
+    }
+}
+
+static lv_obj_t *confirm_button(lv_obj_t *p, int x, int y, int w, int h, uint32_t col, shape_t sh,
+                                const char *label, const lv_font_t *f, confirm_fn_t fn)
+{
+    if (s_nconfirms >= MAX_CONFIRMS) return NULL;
+    confirm_t *c = &s_confirms[s_nconfirms++];
+    c->label = label;
+    c->col = col;
+    c->fn = fn;
+    c->armed = false;
+    c->btn = button(p, x, y, w, h, col, sh, label, f, LV_ALIGN_CENTER, confirm_cb, c);
+    /* the press handler restores the themed colour; keep the armed look */
+    confirm_render(c);
+    return c->btn;
+}
+
+static void press_cb(lv_event_t *e)
+{
+    lcars_ha_service("button", "press", (const char *)lv_event_get_user_data(e), NULL);
+}
+
+/* ------------------------------------------------------------------ */
 /* Global UI state                                                     */
 /* ------------------------------------------------------------------ */
-static const char *const TAB_NAMES[LCARS_TAB_COUNT] = { "OPS", "MESH", "HOLIDAY", "SENSORS", "SYSTEM" };
+static const char *const TAB_NAMES[LCARS_TAB_COUNT] = { "OPS", "MESH", "HOLIDAY", "REPLICATOR", "SYSTEM" };
 static const char *const TAB_CODES[LCARS_TAB_COUNT] = { "01", "02", "03", "04", "05" };
 static const char *const TAB_TITLES[LCARS_TAB_COUNT] = {
     "OPERATIONS OVERVIEW", "ZIGBEE MESH  //  LQI", "HOLIDAY OPERATIONS",
-    "SENSOR TELEMETRY", "SYSTEM CONFIGURATION"
+    "REPLICATOR BAY  //  KOBRA S1", "SYSTEM CONFIGURATION"
 };
 static const uint32_t TAB_COLS[LCARS_TAB_COUNT] = { COL_ORANGE, COL_LILAC, COL_GOLD, COL_VIOLET, COL_SKY };
+
+#define ESPH_N LCARS_ESPH_COUNT
+#define WLED_N LCARS_WLED_COUNT
+#define MESH_N LCARS_MESH_DEVS
+#define CHART_PTS 60
 
 static struct {
     lv_obj_t *root;
     lv_obj_t *tab_btn[LCARS_TAB_COUNT];
     lv_obj_t *panel[LCARS_TAB_COUNT];
     lcars_tab_t tab;
+    uint32_t ha_gen;
 
     lv_obj_t *title;
     lv_obj_t *clock;
@@ -403,35 +614,45 @@ static struct {
     int nflash;
     lv_timer_t *alert_timer;
     bool flash_phase;
+    char alert_mode[24];         /* last mode applied, e.g. green_alert */
+    uint32_t alert_local_tick;   /* local alert change wins for HOLD_MS */
+    bool alert_local;
 
     /* ops */
-    gauge_t g_power, g_temp, g_hum;
+    gauge_t g_load, g_temp, g_hum;
     lv_obj_t *cond_box, *cond_lbl;
+    lv_obj_t *st_val[6];
 
     /* mesh */
-    lv_obj_t *mesh_node[LCARS_MESH_MAX];
-    lv_obj_t *mesh_line[LCARS_MESH_MAX];
-    lv_obj_t *mesh_bar[LCARS_MESH_MAX];
-    lv_obj_t *mesh_val[LCARS_MESH_MAX];
-    lv_obj_t *mesh_name[LCARS_MESH_MAX];
+    lv_obj_t *mesh_node[MESH_N];
+    lv_obj_t *mesh_bar[MESH_N];
+    lv_obj_t *mesh_val[MESH_N];
+    lv_obj_t *mesh_name[MESH_N];
     lv_obj_t *mesh_detail;
     int mesh_sel;
 
-    /* sensors */
+    /* holiday */
+    lv_obj_t *sched_lbl;
+    tog_t *sched;
+    tog_t *wled[WLED_N];
+    lv_obj_t *wled_bri[WLED_N], *wled_bri_lbl[WLED_N], *wled_preset[WLED_N];
+    uint32_t wled_bri_tick[WLED_N];
+
+    /* replicator */
+    gauge_t g_prog;
+    lv_obj_t *k_name, *k_state, *k_layer, *k_time;
+    lv_obj_t *k_nozzle, *k_bed;
     lv_obj_t *chart;
-    lv_chart_series_t *ser_in, *ser_out;
-    lv_obj_t *chart_title;
-    lv_obj_t *room_tile[6];
-    int room_sel;
+    lv_chart_series_t *ser_noz, *ser_bed;
+    lv_obj_t *ace[4];
+    uint32_t chart_tick;
 
     /* system */
     lv_obj_t *bl_slider, *bl_val;
     lv_obj_t *vbar[5], *vbar_val[5];
-    lv_obj_t *alert_btn;
-    lv_obj_t *dpad_log;
+    lv_obj_t *link_big, *link_info;
+    lv_obj_t *mode_btn[6];
     lv_obj_t *sysinfo;
-    char dpad_hist[64];
-    lcars_dpad_cb_t dpad_cb;
 } ui;
 
 /* ------------------------------------------------------------------ */
@@ -495,123 +716,139 @@ static void build_frame(lv_obj_t *root)
 }
 
 /* ------------------------------------------------------------------ */
-/* Tab 1: Ops overview                                                 */
+/* Tab 1: Operations overview                                          */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    lv_obj_t *l, *r;
-    uint32_t col;
-    uint8_t sel; /* 0 = left, 1 = right */
-} pair_t;
-
-#define MAX_PAIRS 8
-static pair_t s_pairs[MAX_PAIRS];
-static int s_npairs;
-
-static void pair_apply(pair_t *pr)
-{
-    button_set_color(pr->l, pr->sel == 0 ? pr->col : dim(pr->col));
-    button_set_color(pr->r, pr->sel == 1 ? pr->col : dim(pr->col));
-}
-
-static void pair_cb(lv_event_t *e)
-{
-    pair_t *pr = lv_event_get_user_data(e);
-    pr->sel = (lv_event_get_current_target(e) == pr->r) ? 1 : 0;
-    pair_apply(pr);
-}
-
-/* Opposing paired control: (LEFT pill] caption [RIGHT pill) */
-static pair_t *pair(lv_obj_t *p, int x, int y, int bw, int cw, int h, uint32_t col,
-                    const char *ltxt, const char *caption, const char *rtxt, uint8_t sel)
-{
-    if (s_npairs >= MAX_PAIRS) return NULL;
-    pair_t *pr = &s_pairs[s_npairs++];
-    pr->col = col;
-    pr->sel = sel;
-    pr->l = button(p, x, y, bw, h, col, SH_L, ltxt, F20, LV_ALIGN_LEFT_MID, pair_cb, pr);
-    lv_obj_t *cap = text(p, caption, F20, col);
-    lv_obj_set_width(cap, cw);
-    lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(cap, x + bw, y + (h - 24) / 2);
-    box(p, x + bw + 6, y, 4, h, dim(col), 0);
-    box(p, x + bw + cw - 10, y, 4, h, dim(col), 0);
-    pr->r = button(p, x + bw + cw, y, bw, h, col, SH_R, rtxt, F20, LV_ALIGN_RIGHT_MID, pair_cb, pr);
-    pair_apply(pr);
-    return pr;
-}
+static const char *const ST_NAMES[6] = { "HA LINK", "ZIGBEE2MQTT", "WATER LEAK", "FUSES", "WLED", "ESPHOME" };
 
 static void build_ops(lv_obj_t *pnl)
 {
     lv_obj_t *a = bay(pnl, 0, 8, 560, 232, COL_ORANGE, "PRIMARY SYSTEMS");
-    ui.g_power = gauge(a, 8, 6, 160, COL_ORANGE, "HOUSE LOAD");
-    ui.g_temp = gauge(a, 180, 6, 160, COL_GOLD, "INDOOR TEMP");
-    ui.g_hum = gauge(a, 352, 6, 160, COL_SKY, "HUMIDITY");
+    ui.g_load = gauge(a, 8, 6, 160, COL_ORANGE, "HOUSE LOAD");
+    ui.g_temp = gauge(a, 180, 6, 160, COL_GOLD, "OUTSIDE TEMP");
+    ui.g_hum = gauge(a, 352, 6, 160, COL_SKY, "OUTSIDE HUMIDITY");
 
     lv_obj_t *b = bay(pnl, 580, 8, 260, 232, COL_LILAC, "CONDITION");
-    ui.cond_box = box(b, 0, 4, 216, 44, COL_GREEN, 22);
-    ui.cond_lbl = text(ui.cond_box, "CONDITION GREEN", F26, COL_BLACK);
+    ui.cond_box = box(b, 0, 0, 216, 40, COL_GREEN, 20);
+    ui.cond_lbl = text(ui.cond_box, "CONDITION --", F26, COL_BLACK);
     lv_obj_center(ui.cond_lbl);
-    static const char *const sys[] = { "HA CORE", "ZIGBEE2MQTT", "WLED  3/3", "ESPHOME  5/5" };
-    static const char *const st[] = { "ONLINE", "ONLINE", "NOMINAL", "NOMINAL" };
-    for (int i = 0; i < 4; i++) {
-        box(b, 0, 62 + i * 34, 14, 24, i % 2 ? COL_VIOLET : COL_SKY, 0);
-        text_at(b, sys[i], F20, COL_PEACH, 24, 62 + i * 34);
-        lv_obj_t *s = text(b, st[i], F20, COL_GREEN);
-        lv_obj_set_pos(s, 150, 62 + i * 34);
+    for (int i = 0; i < 6; i++) {
+        int y = 50 + i * 25;
+        box(b, 0, y + 2, 10, 20, i % 2 ? COL_VIOLET : COL_SKY, 0);
+        text_at(b, ST_NAMES[i], F20, COL_PEACH, 18, y);
+        ui.st_val[i] = text_at(b, "--", F20, COL_TAN, 122, y);
     }
 
-    lv_obj_t *c = bay(pnl, 0, 258, 840, 180, COL_PEACH, "PAIRED CONTROLS");
-    pair(c, 10, 20, 120, 130, 48, COL_ORANGE, "ALL ON", "LIGHTING", "ALL OFF", 1);
-    pair(c, 412, 20, 120, 130, 48, COL_VIOLET, "HEAT", "CLIMATE", "COOL", 0);
-    pair(c, 10, 88, 120, 130, 48, COL_RED, "ARM", "SECURITY", "DISARM", 1);
-    pair(c, 412, 88, 120, 130, 48, COL_SKY, "DAY", "SCENE", "NIGHT", 0);
+    lv_obj_t *c = bay(pnl, 0, 258, 840, 180, COL_PEACH, "PRIMARY CONTROLS");
+    tog_pair(c, 10, 20, 120, 130, 48, COL_GOLD, "ON", "CHRISTMAS", "OFF", HK_XMAS, HA_E_XMAS);
+    tog_pair(c, 412, 20, 120, 130, 48, COL_ORANGE, "ON", "ZIGBEE MAIN", "OFF", HK_ZB_MAIN, HA_E_ZB_MAIN);
+    tog_pair(c, 10, 88, 120, 130, 48, COL_SKY, "ON", "PORCH LIGHTS", "OFF", HK_PORCH_A, HA_E_PORCH);
+    tog_pair(c, 412, 88, 120, 130, 48, COL_VIOLET, "ON", "GARAGE LIGHTS", "OFF", HK_GARAGE_A, HA_E_GARAGE);
+}
 
-    lcars_ui_set_power_kw(2.4f);
-    lcars_ui_set_indoor_temp_c(21.5f);
-    lcars_ui_set_humidity_pct(46);
+/* status row: text + colour */
+static void st_set(int i, const char *txt, uint32_t col)
+{
+    lv_label_set_text(ui.st_val[i], txt);
+    themed(ui.st_val[i], col, K_TEXT);
+}
+
+static uint32_t mode_col(const char *mode)
+{
+    if (strstr(mode, "red")) return COL_RED;
+    if (strstr(mode, "yellow")) return COL_AMBER;
+    if (strstr(mode, "blue")) return COL_ICE;
+    if (strstr(mode, "gray")) return 0x999999;
+    if (strstr(mode, "black")) return 0x555555;
+    return COL_GREEN;
+}
+
+static void refresh_ops(const lcars_ha_stat_t *st)
+{
+    char b[64], u[16];
+    int load = lcars_ha_int(HK_LOAD_W, -1);
+    if (load >= 0) {
+        snprintf(b, sizeof b, "%d W", load);
+        gauge_set(&ui.g_load, load * 100 / 1800, b);
+    } else {
+        gauge_set(&ui.g_load, 0, "--");
+    }
+    lcars_ha_value(HK_TEMP_UNIT, u, sizeof u);
+    bool fahr = strchr(u, 'F') != NULL;
+    int t = lcars_ha_int(HK_WEATHER_T, -999);
+    if (t > -999) {
+        snprintf(b, sizeof b, "%d\xC2\xB0", t);
+        gauge_set(&ui.g_temp, fahr ? (t - 20) * 100 / 90 : (t + 5) * 100 / 45, b);
+    } else {
+        gauge_set(&ui.g_temp, 0, "--");
+    }
+    int h = lcars_ha_int(HK_WEATHER_H, -1);
+    if (h >= 0) {
+        snprintf(b, sizeof b, "%d%%", h);
+        gauge_set(&ui.g_hum, h, b);
+    } else {
+        gauge_set(&ui.g_hum, 0, "--");
+    }
+
+    /* status rows */
+    st_set(0, st->link == HA_LINK_OK ? "ONLINE" : st->link == HA_LINK_AUTH_FAILED ? "AUTH FAIL"
+              : st->link == HA_LINK_UNCONFIGURED ? "NO CONFIG" : st->link == HA_LINK_WIFI_DOWN ? "NO WI-FI"
+              : st->link == HA_LINK_CONNECTING ? "LINKING" : "NO REPLY",
+           st->link == HA_LINK_OK ? COL_GREEN : COL_RED);
+    if (!lcars_ha_is_avail(HK_Z2M_BRIDGE)) st_set(1, "--", COL_TAN);
+    else st_set(1, lcars_ha_is_on(HK_Z2M_BRIDGE) ? "ONLINE" : "OFFLINE", lcars_ha_is_on(HK_Z2M_BRIDGE) ? COL_GREEN : COL_RED);
+    if (!lcars_ha_is_avail(HK_WATER_LEAK)) st_set(2, "--", COL_TAN);
+    else st_set(2, lcars_ha_is_on(HK_WATER_LEAK) ? "LEAK!" : "DRY", lcars_ha_is_on(HK_WATER_LEAK) ? COL_RED : COL_GREEN);
+    int blown = 0, rep = 0;
+    if (lcars_ha_value(HK_FUSES, b, sizeof b) && sscanf(b, "%d/%d", &blown, &rep) == 2) {
+        if (rep == 0) st_set(3, "NO DATA", COL_TAN);
+        else if (blown) { snprintf(b, sizeof b, "%d BLOWN", blown); st_set(3, b, COL_RED); }
+        else { snprintf(b, sizeof b, "%d/8 OK", rep); st_set(3, b, COL_GREEN); }
+    } else {
+        st_set(3, "--", COL_TAN);
+    }
+    for (int i = 0; i < 2; i++) {
+        int on = 0, tot = 0;
+        if (lcars_ha_value(i ? HK_ESPH_ONLINE : HK_WLED_ONLINE, b, sizeof b) && sscanf(b, "%d/%d", &on, &tot) == 2) {
+            char o[24];
+            snprintf(o, sizeof o, "%d/%d ONLINE", on, tot);
+            st_set(4 + i, o, on == tot ? COL_GREEN : on ? COL_GOLD : COL_TAN);
+        } else {
+            st_set(4 + i, "--", COL_TAN);
+        }
+    }
+
+    /* header status line: crew + weather */
+    char crew[32], wx[32];
+    ha_txt(HK_CREW, crew, sizeof crew);
+    ha_txt(HK_WEATHER, wx, sizeof wx);
+    if (t > -999) snprintf(b, sizeof b, "%d\xC2\xB0", t);
+    else b[0] = 0;
+    char line[160];
+    snprintf(line, sizeof line, "CREW  %s   \xC2\xB7   %s %s   \xC2\xB7   LOAD %s",
+             crew, wx, b, load >= 0 ? "" : "--");
+    if (load >= 0) snprintf(line + strlen(line), sizeof line - strlen(line), "%d W", load);
+    lv_label_set_text(ui.status, line);
 }
 
 /* ------------------------------------------------------------------ */
-/* Tab 2: Zigbee mesh                                                  */
+/* Tab 2: Zigbee mesh (LQI scope)                                      */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    const char *name;
-    uint8_t type;   /* 0 coordinator, 1 router, 2 end device */
-    int8_t parent;
-    uint8_t lqi;
-} zdev_t;
-
-static zdev_t s_mesh[LCARS_MESH_MAX] = {
-    { "COORDINATOR",  0, -1, 255 },
-    { "KITCHEN PLUG", 1, 0, 228 },
-    { "HALL REPEATER", 1, 0, 196 },
-    { "GARAGE PLUG",  1, 0, 142 },
-    { "OFFICE PLUG",  1, 0, 210 },
-    { "FRONT DOOR",   2, 2, 118 },
-    { "MOTION HALL",  2, 2, 164 },
-    { "GARAGE TILT",  2, 3, 61 },
-    { "FREEZER TEMP", 2, 3, 88 },
-    { "DESK BUTTON",  2, 4, 181 },
-    { "WINDOW LR",    2, 1, 152 },
-    { "LEAK SENSOR",  2, 1, 39 },
-};
-static lv_point_t s_mesh_pts[LCARS_MESH_MAX][2];
-
-static uint32_t lqi_col(uint8_t lqi)
+static uint32_t lqi_col(int lqi)
 {
+    if (lqi < 0) return 0x554433;
     if (lqi >= 150) return COL_SKY;
     if (lqi >= 80) return COL_GOLD;
     return COL_RED;
 }
 
-static uint32_t type_col(uint8_t type)
+static uint32_t kind_col(uint8_t kind)
 {
-    return type == 0 ? COL_ORANGE : type == 1 ? COL_LILAC : COL_PEACH;
+    return kind == MESH_ROUTER ? COL_LILAC : kind == MESH_BULB ? COL_GOLD : COL_PEACH;
 }
 
 static void mesh_select(int idx)
 {
-    static const char *const types[] = { "COORDINATOR", "ROUTER", "END DEVICE" };
+    static const char *const kinds[] = { "", "ROUTER", "BULB / ROUTER", "END DEVICE" };
     if (ui.mesh_sel >= 0) {
         themed(ui.mesh_name[ui.mesh_sel], COL_PEACH, K_TEXT);
         lv_obj_set_style_border_width(ui.mesh_node[ui.mesh_sel], 0, 0);
@@ -621,14 +858,12 @@ static void mesh_select(int idx)
     lv_obj_set_style_border_width(ui.mesh_node[idx], 3, 0);
     lv_obj_set_style_border_color(ui.mesh_node[idx], lv_color_hex(COL_WHITE), 0);
     lv_obj_set_style_border_opa(ui.mesh_node[idx], LV_OPA_COVER, 0);
-    const zdev_t *d = &s_mesh[idx];
-    if (d->type == 0) {
-        lv_label_set_text_fmt(ui.mesh_detail, "%s  //  %s  //  CHANNEL 15  //  PAN 0x1A62",
-                              d->name, types[d->type]);
-    } else {
-        lv_label_set_text_fmt(ui.mesh_detail, "%s  //  %s  //  LQI %d  //  VIA %s", d->name,
-                              types[d->type], d->lqi, s_mesh[d->parent].name);
-    }
+    int lqi = lcars_ha_int((lcars_ha_key_t)(HK_LQI_FIRST + idx), -1);
+    char q[12];
+    if (lqi >= 0) snprintf(q, sizeof q, "%d", lqi);
+    else snprintf(q, sizeof q, "--");
+    lv_label_set_text_fmt(ui.mesh_detail, "%s  //  %s  //  LQI %s", LCARS_MESH[idx].name,
+                          kinds[LCARS_MESH[idx].kind], q);
 }
 
 static void mesh_cb(lv_event_t *e)
@@ -636,330 +871,213 @@ static void mesh_cb(lv_event_t *e)
     mesh_select((int)(intptr_t)lv_event_get_user_data(e));
 }
 
+static lv_obj_t *ring(lv_obj_t *p, int cx, int cy, int r, uint32_t col)
+{
+    lv_obj_t *a = lv_arc_create(p);
+    lv_obj_remove_style_all(a);
+    lv_obj_clear_flag(a, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(a, cx - r, cy - r);
+    lv_obj_set_size(a, 2 * r, 2 * r);
+    lv_arc_set_bg_angles(a, 0, 360);
+    lv_arc_set_angles(a, 0, 0);
+    lv_obj_set_style_arc_width(a, 2, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(a, LV_OPA_COVER, LV_PART_MAIN);
+    themed(a, col, K_ARC_MAIN);
+    return a;
+}
+
 static void build_mesh(lv_obj_t *pnl)
 {
-    lv_obj_t *a = bay(pnl, 0, 8, 430, 430, COL_LILAC, "MESH TOPOLOGY");
-    const int cx = 193, cy = 180;
-    int px[LCARS_MESH_MAX], py[LCARS_MESH_MAX];
-    int child_n[LCARS_MESH_MAX] = { 0 }, child_i[LCARS_MESH_MAX] = { 0 };
-    for (int i = 0; i < LCARS_MESH_MAX; i++)
-        if (s_mesh[i].parent >= 0) child_n[s_mesh[i].parent]++;
+    lv_obj_t *a = bay(pnl, 0, 8, 430, 430, COL_LILAC, "LQI SCOPE");
+    const int cx = 193, cy = 170;
+    static const int radius[4] = { 0, 70, 118, 160 };
+    ring(a, cx, cy, radius[1], dim(COL_LILAC));
+    ring(a, cx, cy, radius[2], dim(COL_GOLD));
+    ring(a, cx, cy, radius[3], dim(COL_PEACH));
+    box(a, cx - 22, cy - 22, 44, 44, COL_ORANGE, LV_RADIUS_CIRCLE);
 
-    /* positions: coordinator centre, routers on r=95, end devices fanned at r=165 */
-    int router_k = 0;
-    for (int i = 0; i < LCARS_MESH_MAX; i++) {
-        if (s_mesh[i].type == 0) { px[i] = cx; py[i] = cy; }
-        else if (s_mesh[i].type == 1) {
-            float ang = (float)(M_PI / 4 + router_k * M_PI / 2);
-            px[i] = cx + (int)(95 * cosf(ang));
-            py[i] = cy + (int)(95 * sinf(ang));
-            router_k++;
-        }
-    }
-    for (int i = 0; i < LCARS_MESH_MAX; i++) {
-        if (s_mesh[i].type != 2) continue;
-        int p = s_mesh[i].parent;
-        float base = atan2f((float)(py[p] - cy), (float)(px[p] - cx));
-        int n = child_n[p], k = child_i[p]++;
-        float ang = base + (n > 1 ? (k - (n - 1) / 2.0f) * 0.55f : 0.0f);
-        px[i] = cx + (int)(160 * cosf(ang));
-        py[i] = cy + (int)(160 * sinf(ang));
-    }
-
-    /* links first (below nodes) */
-    for (int i = 0; i < LCARS_MESH_MAX; i++) {
-        ui.mesh_line[i] = NULL;
-        if (s_mesh[i].parent < 0) continue;
-        int p = s_mesh[i].parent;
-        s_mesh_pts[i][0].x = (lv_coord_t)px[p];
-        s_mesh_pts[i][0].y = (lv_coord_t)py[p];
-        s_mesh_pts[i][1].x = (lv_coord_t)px[i];
-        s_mesh_pts[i][1].y = (lv_coord_t)py[i];
-        lv_obj_t *ln = lv_line_create(a);
-        lv_obj_remove_style_all(ln);
-        lv_line_set_points(ln, s_mesh_pts[i], 2);
-        lv_obj_set_style_line_width(ln, s_mesh[i].type == 1 ? 5 : 3, 0);
-        lv_obj_set_style_line_rounded(ln, true, 0);
-        themed(ln, lqi_col(s_mesh[i].lqi), K_LINE);
-        ui.mesh_line[i] = ln;
-    }
-    /* nodes */
-    for (int i = 0; i < LCARS_MESH_MAX; i++) {
-        int d = s_mesh[i].type == 0 ? 44 : s_mesh[i].type == 1 ? 28 : 20;
-        lv_obj_t *n = box(a, px[i] - d / 2, py[i] - d / 2, d, d, type_col(s_mesh[i].type), LV_RADIUS_CIRCLE);
+    int count[4] = { 0 }, k[4] = { 0 };
+    for (int i = 0; i < MESH_N; i++) count[LCARS_MESH[i].kind]++;
+    for (int i = 0; i < MESH_N; i++) {
+        uint8_t kd = LCARS_MESH[i].kind;
+        float ang = (float)(-M_PI / 2 + (k[kd]++ + (kd == MESH_BULB ? 0.5f : 0.0f)) * 2 * M_PI / count[kd]);
+        int x = cx + (int)(radius[kd] * cosf(ang)), y = cy + (int)(radius[kd] * sinf(ang));
+        int d = kd == MESH_ROUTER ? 26 : kd == MESH_BULB ? 22 : 18;
+        lv_obj_t *n = box(a, x - d / 2, y - d / 2, d, d, lqi_col(-1), LV_RADIUS_CIRCLE);
         lv_obj_add_flag(n, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_ext_click_area(n, 10);
         lv_obj_add_event_cb(n, mesh_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         ui.mesh_node[i] = n;
     }
-    lv_obj_t *lg = text_at(a, "ORANGE COORD  /  LILAC ROUTER  /  PEACH END DEVICE", F16, COL_TAN, 0, 352);
-    (void)lg;
-    ui.mesh_detail = text_at(a, "", F16, COL_WHITE, 0, 376);
+    text_at(a, "RINGS  ROUTERS / BULBS / END DEVICES   \xC2\xB7   COLOUR = LQI", F16, COL_TAN, 0, 344);
+    ui.mesh_detail = text_at(a, "", F16, COL_WHITE, 0, 368);
 
-    /* LQI list */
-    lv_obj_t *b = bay(pnl, 450, 8, 390, 430, COL_VIOLET, "LINK QUALITY  (LQI 0-255)");
-    for (int i = 0; i < LCARS_MESH_MAX; i++) {
-        int y = 4 + i * 32;
-        lv_obj_t *row = plain(b, 0, y, 346, 28);
+    lv_obj_t *b = bay(pnl, 450, 8, 390, 430, COL_VIOLET, "LINK QUALITY  (0-255)");
+    for (int i = 0; i < MESH_N; i++) {
+        lv_obj_t *row = plain(b, 0, i * 24, 346, 23);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(row, mesh_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        box(row, 0, 2, 10, 24, type_col(s_mesh[i].type), 0);
-        ui.mesh_name[i] = text_at(row, s_mesh[i].name, F20, COL_PEACH, 16, 0);
-        if (s_mesh[i].type == 0) {
-            ui.mesh_bar[i] = NULL;
-            ui.mesh_val[i] = text_at(row, "ROOT", F20, COL_ORANGE, 304, 0);
-            continue;
-        }
-        ui.mesh_bar[i] = hbar(row, 128, 7, 166, 14, 255, lqi_col(s_mesh[i].lqi));
-        lv_bar_set_value(ui.mesh_bar[i], s_mesh[i].lqi, LV_ANIM_OFF);
-        ui.mesh_val[i] = text_at(row, "", F20, lqi_col(s_mesh[i].lqi), 304, 0);
-        lv_label_set_text_fmt(ui.mesh_val[i], "%d", s_mesh[i].lqi);
+        box(row, 0, 3, 8, 18, kind_col(LCARS_MESH[i].kind), 0);
+        ui.mesh_name[i] = text_at(row, LCARS_MESH[i].name, F16, COL_PEACH, 14, 2);
+        ui.mesh_bar[i] = hbar(row, 136, 6, 160, 12, 255, lqi_col(-1));
+        ui.mesh_val[i] = text_at(row, "--", F16, COL_TAN, 306, 2);
     }
+    tog_pill(b, 0, 366, 346, 34, COL_LILAC, SH_PILL, "PERMIT JOIN", F20, HK_PERMIT_JOIN, HA_E_PERMIT_JOIN);
     ui.mesh_sel = -1;
     mesh_select(0);
+}
+
+static void refresh_mesh(void)
+{
+    for (int i = 0; i < MESH_N; i++) {
+        int lqi = lcars_ha_int((lcars_ha_key_t)(HK_LQI_FIRST + i), -1);
+        uint32_t c = lqi_col(lqi);
+        lv_bar_set_value(ui.mesh_bar[i], lqi < 0 ? 0 : lqi, LV_ANIM_OFF);
+        themed(ui.mesh_bar[i], c, K_BAR);
+        if (lqi >= 0) lv_label_set_text_fmt(ui.mesh_val[i], "%d", lqi);
+        else lv_label_set_text(ui.mesh_val[i], "--");
+        themed(ui.mesh_val[i], lqi < 0 ? COL_TAN : c, K_TEXT);
+        themed(ui.mesh_node[i], c, K_BG);
+    }
+    if (ui.mesh_sel >= 0) mesh_select(ui.mesh_sel);
 }
 
 /* ------------------------------------------------------------------ */
 /* Tab 3: Holiday ops (WLED + ESPHome)                                 */
 /* ------------------------------------------------------------------ */
-static const char *const FX_NAMES[] = { "SOLID", "TWINKLE", "CANDY CANE", "CHASE", "RAINBOW", "FIREWORKS" };
-#define FX_COUNT ((int)(sizeof FX_NAMES / sizeof FX_NAMES[0]))
-static const uint32_t SWATCH[] = { 0xE03030, 0x30B050, 0xFFF4E0, 0xFFB050 };
-
-typedef struct {
-    const char *name;
-    const char *info;
-    bool on;
-    int bri;
-    int fx;
-    int swatch;
-    lv_obj_t *bri_lbl, *fx_btn, *sw[4], *on_l, *on_r, *state;
-} wled_t;
-
-static wled_t s_wled[3] = {
-    { .name = "ROOFLINE", .info = "300 LED  //  2 SEG", .on = true, .bri = 80, .fx = 2, .swatch = 0 },
-    { .name = "TREE", .info = "500 LED  //  1 SEG", .on = true, .bri = 65, .fx = 1, .swatch = 2 },
-    { .name = "PORCH ARCH", .info = "150 LED  //  1 SEG", .on = false, .bri = 100, .fx = 3, .swatch = 1 },
-};
-
-typedef struct {
-    const char *name;
-    bool on;
-    lv_obj_t *btn;
-} esph_t;
-
-static esph_t s_esph[4] = {
-    { .name = "SANTA INFLATABLE", .on = true }, { .name = "PORCH ARCH RELAY", .on = false },
-    { .name = "TREE OUTLET", .on = true }, { .name = "SNOWMAN FAN", .on = true },
-};
-static bool s_holiday_mode = true;
-static lv_obj_t *s_holiday_btn;
-
-static void wled_refresh(wled_t *w)
-{
-    button_set_color(w->on_l, w->on ? COL_GOLD : dim(COL_GOLD));
-    button_set_color(w->on_r, !w->on ? COL_GOLD : dim(COL_GOLD));
-    lv_label_set_text_fmt(w->bri_lbl, "BRI %d%%", w->bri);
-    lv_label_set_text_fmt(button_label(w->fx_btn), "FX  %s", FX_NAMES[w->fx]);
-    for (int i = 0; i < 4; i++) {
-        lv_obj_set_style_border_width(w->sw[i], i == w->swatch ? 3 : 0, 0);
-    }
-    lv_label_set_text(w->state, w->on ? "ACTIVE" : "STANDBY");
-    themed(w->state, w->on ? COL_GREEN : COL_TAN, K_TEXT);
-}
-
-static void wled_on_cb(lv_event_t *e)
-{
-    wled_t *w = lv_event_get_user_data(e);
-    w->on = lv_event_get_current_target(e) == w->on_l;
-    wled_refresh(w);
-}
-
 static void wled_bri_cb(lv_event_t *e)
 {
-    wled_t *w = lv_event_get_user_data(e);
-    w->bri = lv_slider_get_value(lv_event_get_target(e));
-    lv_label_set_text_fmt(w->bri_lbl, "BRI %d%%", w->bri);
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    int v = lv_slider_get_value(ui.wled_bri[i]);
+    lv_label_set_text_fmt(ui.wled_bri_lbl[i], "BRI %d%%", v);
+    ui.wled_bri_tick[i] = lv_tick_get();
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
+        char extra[32];
+        snprintf(extra, sizeof extra, "\"brightness_pct\":%d", v);
+        lcars_ha_service("light", "turn_on", LCARS_WLED[i].light, extra);
+        ui.wled[i]->local = 1;
+        ui.wled[i]->local_tick = lv_tick_get();
+        tog_render(ui.wled[i]);
+    }
 }
 
-static void wled_fx_cb(lv_event_t *e)
+static void wled_preset_cb(lv_event_t *e)
 {
-    wled_t *w = lv_event_get_user_data(e);
-    w->fx = (w->fx + 1) % FX_COUNT;
-    wled_refresh(w);
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    lcars_ha_service("select", "select_next", LCARS_WLED[i].preset, "\"cycle\":true");
 }
 
-static void wled_sw_cb(lv_event_t *e)
+static void all_dark(void)
 {
-    lv_obj_t *t = lv_event_get_current_target(e);
-    wled_t *w = lv_event_get_user_data(e);
-    for (int i = 0; i < 4; i++)
-        if (w->sw[i] == t) w->swatch = i;
-    wled_refresh(w);
-}
-
-static void esph_refresh(esph_t *d)
-{
-    button_set_color(d->btn, d->on ? COL_SKY : dim(COL_SKY));
-    lv_label_set_text_fmt(button_label(d->btn), "%s  %s", d->name, d->on ? "ON" : "OFF");
-}
-
-static void esph_cb(lv_event_t *e)
-{
-    esph_t *d = lv_event_get_user_data(e);
-    d->on = !d->on;
-    esph_refresh(d);
-}
-
-static void holiday_refresh(void)
-{
-    button_set_color(s_holiday_btn, s_holiday_mode ? COL_GOLD : dim(COL_GOLD));
-    lv_label_set_text(button_label(s_holiday_btn), s_holiday_mode ? "HOLIDAY MODE  ENGAGED" : "HOLIDAY MODE  OFFLINE");
-}
-
-static void holiday_cb(lv_event_t *e)
-{
-    (void)e;
-    s_holiday_mode = !s_holiday_mode;
-    holiday_refresh();
-}
-
-static void all_dark_cb(lv_event_t *e)
-{
-    (void)e;
-    for (int i = 0; i < 3; i++) { s_wled[i].on = false; wled_refresh(&s_wled[i]); }
-    for (int i = 0; i < 4; i++) { s_esph[i].on = false; esph_refresh(&s_esph[i]); }
+    char ents[400];
+    int n = snprintf(ents, sizeof ents, "%s", HA_E_XMAS);
+    for (int i = 0; i < WLED_N; i++) n += snprintf(ents + n, sizeof ents - n, ",%s", LCARS_WLED[i].light);
+    lcars_ha_service("homeassistant", "turn_off", ents, NULL);
+    n = 0;
+    ents[0] = 0;
+    for (int i = 0; i < ESPH_N; i++) n += snprintf(ents + n, sizeof ents - n, "%s%s", i ? "," : "", LCARS_ESPH[i].entity);
+    lcars_ha_service("homeassistant", "turn_off", ents, NULL);
+    for (int i = 0; i < s_ntogs; i++) {
+        tog_t *t = &s_togs[i];
+        bool holiday = t->key == HK_XMAS || (t->key >= HK_WLED_FIRST && t->key <= HK_ESPH_LAST);
+        if (holiday) {
+            t->local = 0;
+            t->local_tick = lv_tick_get();
+            tog_render(t);
+        }
+    }
 }
 
 static void build_holiday(lv_obj_t *pnl)
 {
-    s_holiday_btn = button(pnl, 0, 6, 330, 48, COL_GOLD, SH_L, "", F26, LV_ALIGN_LEFT_MID, holiday_cb, NULL);
-    holiday_refresh();
-    lv_obj_t *sb = box(pnl, 336, 6, 180, 48, COL_TAN, 0);
-    lv_obj_center(text(sb, "SCHEDULE 16:30 - 23:30", F20, COL_BLACK));
-    lv_obj_t *sb2 = box(pnl, 522, 6, 90, 48, COL_LILAC, 0);
-    lv_obj_center(text(sb2, "SUNSET +0", F20, COL_BLACK));
-    button(pnl, 618, 6, 222, 48, COL_RED, SH_R, "ALL DARK", F26, LV_ALIGN_RIGHT_MID, all_dark_cb, NULL);
+    tog_pill(pnl, 0, 4, 300, 46, COL_GOLD, SH_L, "CHRISTMAS LIGHTING", F26, HK_XMAS, HA_E_XMAS);
+    ui.sched = tog_pill(pnl, 306, 4, 304, 46, COL_TAN, SH_SQ, "AUTO SCHEDULE", F20, HK_SCHEDULE, HA_E_SCHEDULE);
+    ui.sched_lbl = text_at(pnl, "", F16, COL_TAN, 306, 52);
+    confirm_button(pnl, 616, 4, 224, 46, COL_RED, SH_R, "ALL DARK", F26, all_dark);
 
-    for (int i = 0; i < 3; i++) {
-        wled_t *w = &s_wled[i];
+    for (int i = 0; i < WLED_N; i++) {
         char t[40];
-        snprintf(t, sizeof t, "WLED  //  %s", w->name);
-        lv_obj_t *b = bay(pnl, i * 285, 78, 270, 250, COL_GOLD, t);
-        text_at(b, w->info, F16, COL_TAN, 0, 0);
-        w->state = text_at(b, "", F16, COL_GREEN, 170, 0);
-        w->on_l = button(b, 0, 26, 108, 40, COL_GOLD, SH_L, "ON", F20, LV_ALIGN_LEFT_MID, wled_on_cb, w);
-        w->on_r = button(b, 118, 26, 108, 40, COL_GOLD, SH_R, "OFF", F20, LV_ALIGN_RIGHT_MID, wled_on_cb, w);
-        w->bri_lbl = text_at(b, "", F20, COL_PEACH, 0, 76);
-        lv_obj_t *s = slider(b, 84, 82, 128, 16, 1, 100, COL_ORANGE);
-        lv_slider_set_value(s, w->bri, LV_ANIM_OFF);
-        lv_obj_add_event_cb(s, wled_bri_cb, LV_EVENT_VALUE_CHANGED, w);
-        w->fx_btn = button(b, 0, 112, 226, 40, COL_LILAC, SH_PILL, "FX", F20, LV_ALIGN_LEFT_MID, wled_fx_cb, w);
-        for (int k = 0; k < 4; k++) {
-            lv_obj_t *sw = plain(b, k * 58, 166, 50, 34);
-            lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_color(sw, lv_color_hex(SWATCH[k]), 0);
-            lv_obj_set_style_radius(sw, 6, 0);
-            lv_obj_set_style_border_color(sw, lv_color_hex(COL_WHITE), 0);
-            lv_obj_set_style_border_opa(sw, LV_OPA_COVER, 0);
-            lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_event_cb(sw, wled_sw_cb, LV_EVENT_CLICKED, w);
-            w->sw[k] = sw;
+        snprintf(t, sizeof t, "WLED  //  %s", LCARS_WLED[i].name);
+        lv_obj_t *b = bay(pnl, (i % 3) * 285, 78 + (i / 3) * 144, 270, 136, COL_GOLD, t);
+        lcars_ha_key_t ks = (lcars_ha_key_t)(HK_WLED_FIRST + i * 3);
+        tog_t *tg = tog_new(ks, LCARS_WLED[i].light, COL_GOLD);
+        ui.wled[i] = tg;
+        tg->state_lbl = text_at(b, "", F16, COL_TAN, 0, -2);
+        ui.wled_bri_lbl[i] = text_at(b, "BRI --", F16, COL_PEACH, 150, -2);
+        tg->on = button(b, 0, 18, 108, 32, COL_GOLD, SH_L, "ON", F20, LV_ALIGN_LEFT_MID, tog_pair_cb, tg);
+        tg->off = button(b, 118, 18, 108, 32, COL_GOLD, SH_R, "OFF", F20, LV_ALIGN_RIGHT_MID, tog_pair_cb, tg);
+        ui.wled_bri[i] = slider(b, 4, 60, 218, 14, 1, 100, COL_ORANGE);
+        lv_obj_add_event_cb(ui.wled_bri[i], wled_bri_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(ui.wled_bri[i], wled_bri_cb, LV_EVENT_RELEASED, (void *)(intptr_t)i);
+        ui.wled_preset[i] = button(b, 0, 82, 226, 24, COL_LILAC, SH_PILL, "PRESET  --", F16, LV_ALIGN_LEFT_MID,
+                                   wled_preset_cb, (void *)(intptr_t)i);
+        tog_render(tg);
+    }
+
+    lv_obj_t *c = bay(pnl, 0, 368, 840, 70, COL_SKY, "ESPHOME FIELD NODES");
+    for (int i = 0; i < ESPH_N; i++) {
+        tog_pill(c, i * 159, 0, 155, 38, COL_SKY, SH_PILL, LCARS_ESPH[i].name, F16,
+                 (lcars_ha_key_t)(HK_ESPH_FIRST + i), LCARS_ESPH[i].entity);
+    }
+}
+
+static void refresh_holiday(void)
+{
+    char b[48], p[64];
+    ha_txt(HK_DUSK, b, sizeof b);
+    lv_label_set_text_fmt(ui.sched_lbl, "DUSK %s  -  20:30", b);
+    for (int i = 0; i < WLED_N; i++) {
+        bool avail = lcars_ha_is_avail((lcars_ha_key_t)(HK_WLED_FIRST + i * 3));
+        if (!lv_obj_has_state(ui.wled_bri[i], LV_STATE_PRESSED) && lv_tick_elaps(ui.wled_bri_tick[i]) > HOLD_MS) {
+            int bri = lcars_ha_int((lcars_ha_key_t)(HK_WLED_FIRST + i * 3 + 1), 0);
+            int pct = (bri * 100 + 127) / 255;
+            if (avail && pct > 0) {
+                lv_slider_set_value(ui.wled_bri[i], pct, LV_ANIM_OFF);
+                lv_label_set_text_fmt(ui.wled_bri_lbl[i], "BRI %d%%", pct);
+            } else {
+                lv_label_set_text(ui.wled_bri_lbl[i], "BRI --");
+            }
         }
-        wled_refresh(w);
-    }
-
-    lv_obj_t *c = bay(pnl, 0, 346, 840, 92, COL_SKY, "ESPHOME NODES");
-    for (int i = 0; i < 4; i++) {
-        s_esph[i].btn = button(c, i * 200, 8, 190, 44, COL_SKY, SH_PILL, "", F20, LV_ALIGN_CENTER,
-                               esph_cb, &s_esph[i]);
-        esph_refresh(&s_esph[i]);
+        ha_txt((lcars_ha_key_t)(HK_WLED_FIRST + i * 3 + 2), b, sizeof b);
+        snprintf(p, sizeof p, "PRESET  %s", b);
+        lv_label_set_text(button_label(ui.wled_preset[i]), p);
+        button_set_color(ui.wled_preset[i], avail ? COL_LILAC : COL_TRACK);
     }
 }
 
 /* ------------------------------------------------------------------ */
-/* Tab 4: Sensors / telemetry                                          */
+/* Tab 4: Replicator bay (Anycubic Kobra S1)                           */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    const char *name;
-    int temp10;  /* tenths of °C */
-    int hum;
-    int batt;
-    int phase;   /* demo curve phase */
-} room_t;
-
-static const room_t s_rooms[6] = {
-    { "LIVING ROOM", 215, 44, 92, 0 },  { "KITCHEN", 228, 51, 77, 3 },
-    { "MASTER BED", 194, 47, 64, 6 },   { "OFFICE", 221, 40, 88, 9 },
-    { "GARAGE", 87, 62, 41, 12 },       { "BASEMENT", 176, 58, 99, 15 },
-};
-
-#define CHART_PTS 24
-static lv_coord_t s_ser_in[CHART_PTS], s_ser_out[CHART_PTS];
-
-static void room_fill(int r)
+static void cancel_print(void)
 {
-    const room_t *rm = &s_rooms[r];
-    for (int i = 0; i < CHART_PTS; i++) {
-        float t = (float)(i + rm->phase) / CHART_PTS * 2.0f * (float)M_PI;
-        s_ser_in[i] = (lv_coord_t)(rm->temp10 + 12 * sinf(t) + 5 * sinf(3 * t));
-        s_ser_out[i] = (lv_coord_t)(20 + 45 * sinf((float)(i - 9) / CHART_PTS * 2.0f * (float)M_PI));
-    }
-    lv_chart_refresh(ui.chart);
-    lv_label_set_text_fmt(ui.chart_title, "%s  vs  OUTSIDE  //  24H  //  DEG C", rm->name);
+    lcars_ha_service("button", "press", HA_E_K_BTN("cancel_print"), NULL);
 }
 
-static void room_select(int r)
+static void build_replicator(lv_obj_t *pnl)
 {
-    for (int i = 0; i < 6; i++)
-        lv_obj_set_style_border_width(ui.room_tile[i], i == r ? 3 : 0, 0);
-    ui.room_sel = r;
-    room_fill(r);
-}
+    lv_obj_t *a = bay(pnl, 0, 8, 400, 232, COL_VIOLET, "FABRICATION");
+    ui.g_prog = gauge(a, 0, 6, 160, COL_VIOLET, "PROGRESS");
+    ui.k_state = text_at(a, "--", F26, COL_WHITE, 176, 0);
+    ui.k_name = text_at(a, "--", F16, COL_PEACH, 176, 36);
+    lv_label_set_long_mode(ui.k_name, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(ui.k_name, 180);
+    ui.k_layer = text_at(a, "LAYER --", F20, COL_LILAC, 176, 120);
+    ui.k_time = text_at(a, "REMAINING --", F20, COL_GOLD, 176, 148);
 
-static void room_cb(lv_event_t *e)
-{
-    room_select((int)(intptr_t)lv_event_get_user_data(e));
-}
-
-static void build_sensors(lv_obj_t *pnl)
-{
-    lv_obj_t *a = bay(pnl, 0, 8, 400, 430, COL_VIOLET, "ENVIRONMENTAL");
-    for (int i = 0; i < 6; i++) {
-        const room_t *r = &s_rooms[i];
-        int x = (i % 2) * 182, y = 4 + (i / 2) * 128;
-        uint32_t col = r->temp10 < 120 ? COL_ICE : r->temp10 > 225 ? COL_ORANGE : COL_VIOLET;
-        lv_obj_t *t = plain(a, x, y, 172, 118);
-        lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_border_color(t, lv_color_hex(COL_WHITE), 0);
-        lv_obj_set_style_border_opa(t, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(t, 14, 0);
-        lv_obj_add_event_cb(t, room_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        ui.room_tile[i] = t;
-        box(t, 0, 0, 172, 28, col, 14);
-        box(t, 0, 14, 172, 14, col, 0);
-        text_at(t, r->name, F20, COL_BLACK, 10, 2);
-        char buf[32];
-        snprintf(buf, sizeof buf, "%d.%d\xC2\xB0", r->temp10 / 10, r->temp10 % 10);
-        text_at(t, buf, F34, COL_WHITE, 10, 34);
-        snprintf(buf, sizeof buf, "RH %d%%", r->hum);
-        text_at(t, buf, F20, COL_SKY, 104, 38);
-        snprintf(buf, sizeof buf, "BAT %d%%", r->batt);
-        text_at(t, buf, F20, r->batt < 50 ? COL_RED : COL_TAN, 104, 64);
-        box(t, 10, 96, 152, 8, COL_TRACK, 0);
-        box(t, 10, 96, 152 * r->hum / 100, 8, col, 0);
-    }
-
-    lv_obj_t *b = bay(pnl, 420, 8, 420, 430, COL_ORANGE, "THERMAL TELEMETRY");
-    ui.chart_title = text_at(b, "", F16, COL_PEACH, 0, 0);
+    lv_obj_t *b = bay(pnl, 420, 8, 420, 232, COL_ORANGE, "THERMAL TELEMETRY");
+    text_at(b, "NOZZLE", F16, COL_ORANGE, 0, 0);
+    ui.k_nozzle = text_at(b, "--", F26, COL_WHITE, 0, 18);
+    text_at(b, "HOTBED", F16, COL_ICE, 190, 0);
+    ui.k_bed = text_at(b, "--", F26, COL_WHITE, 190, 18);
     ui.chart = lv_chart_create(b);
     lv_obj_remove_style_all(ui.chart);
-    lv_obj_set_pos(ui.chart, 0, 24);
-    lv_obj_set_size(ui.chart, 376, 230);
+    lv_obj_set_pos(ui.chart, 0, 56);
+    lv_obj_set_size(ui.chart, 376, 140);
     lv_chart_set_type(ui.chart, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(ui.chart, CHART_PTS);
-    lv_chart_set_range(ui.chart, LV_CHART_AXIS_PRIMARY_Y, -50, 300);
-    lv_chart_set_div_line_count(ui.chart, 6, 8);
+    lv_chart_set_update_mode(ui.chart, LV_CHART_UPDATE_MODE_SHIFT);
+    lv_chart_set_range(ui.chart, LV_CHART_AXIS_PRIMARY_Y, 0, 600);
+    lv_chart_set_div_line_count(ui.chart, 4, 6);
     lv_obj_set_style_bg_opa(ui.chart, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(ui.chart, lv_color_hex(0x0C0906), 0);
     lv_obj_set_style_line_color(ui.chart, lv_color_hex(COL_TRACK), 0);
@@ -971,33 +1089,95 @@ static void build_sensors(lv_obj_t *pnl)
     lv_obj_set_style_line_width(ui.chart, 3, LV_PART_ITEMS);
     lv_obj_set_style_width(ui.chart, 0, LV_PART_INDICATOR);
     lv_obj_set_style_height(ui.chart, 0, LV_PART_INDICATOR);
-    ui.ser_in = lv_chart_add_series(ui.chart, lv_color_hex(COL_ORANGE), LV_CHART_AXIS_PRIMARY_Y);
-    ui.ser_out = lv_chart_add_series(ui.chart, lv_color_hex(COL_ICE), LV_CHART_AXIS_PRIMARY_Y);
-    lv_chart_set_ext_y_array(ui.chart, ui.ser_in, s_ser_in);
-    lv_chart_set_ext_y_array(ui.chart, ui.ser_out, s_ser_out);
-    text_at(b, "-24H", F16, COL_TAN, 0, 258);
-    text_at(b, "-12H", F16, COL_TAN, 172, 258);
-    text_at(b, "NOW", F16, COL_TAN, 350, 258);
-    box(b, 0, 286, 16, 16, COL_ORANGE, 0);
-    text_at(b, "SELECTED ROOM", F16, COL_PEACH, 22, 284);
-    box(b, 140, 286, 16, 16, COL_ICE, 0);
-    text_at(b, "OUTSIDE", F16, COL_PEACH, 162, 284);
+    ui.ser_noz = lv_chart_add_series(ui.chart, lv_color_hex(COL_ORANGE), LV_CHART_AXIS_PRIMARY_Y);
+    ui.ser_bed = lv_chart_add_series(ui.chart, lv_color_hex(COL_ICE), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_set_all_value(ui.chart, ui.ser_noz, LV_CHART_POINT_NONE);
+    lv_chart_set_all_value(ui.chart, ui.ser_bed, LV_CHART_POINT_NONE);
+    text_at(b, "LAST 5 MIN", F16, COL_TAN, 300, 0);
 
-    static const char *const rd_name[] = { "PRESSURE", "CO2", "PM2.5" };
-    static const char *const rd_val[] = { "1013 HPA", "612 PPM", "7 UG/M3" };
-    static const uint32_t rd_col[] = { COL_LILAC, COL_GOLD, COL_SKY };
-    for (int i = 0; i < 3; i++) {
-        lv_obj_t *bt = button(b, i * 126, 318, 120, 66, rd_col[i], i == 0 ? SH_L : i == 2 ? SH_R : SH_SQ,
-                              rd_name[i], F16, LV_ALIGN_BOTTOM_RIGHT, NULL, NULL);
-        lv_obj_t *v = text(bt, rd_val[i], F26, COL_BLACK);
-        lv_obj_align(v, LV_ALIGN_TOP_RIGHT, i == 2 ? -33 : -8, 2);
+    lv_obj_t *c = bay(pnl, 0, 258, 400, 180, COL_LILAC, "FABRICATOR CONTROL");
+    tog_pair(c, 0, 0, 110, 136, 40, COL_LILAC, "ON", "PRINTER POWER", "OFF", HK_K_OUTLET, HA_E_K_OUTLET);
+    button(c, 0, 50, 112, 40, COL_GOLD, SH_L, "PAUSE", F20, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("pause_print"));
+    button(c, 118, 50, 112, 40, COL_GREEN, SH_SQ, "RESUME", F20, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("resume_print"));
+    confirm_button(c, 236, 50, 120, 40, COL_RED, SH_R, "CANCEL", F16, cancel_print);
+    text_at(c, "ACE PRO", F16, COL_TAN, 0, 98);
+    for (int i = 0; i < 4; i++) {
+        ui.ace[i] = box(c, 64 + i * 74, 96, 70, 24, COL_TRACK, 4);
+        lv_obj_t *l = text(ui.ace[i], "--", F16, COL_PEACH);
+        lv_obj_center(l);
     }
-    room_select(0);
+
+    /* Gantry jog: blue circle, amber cross (X/Y), Z column, homing */
+    lv_obj_t *d = bay(pnl, 420, 258, 420, 180, COL_ICE, "GANTRY JOG  //  XY  \xC2\xB7  Z  \xC2\xB7  HOME");
+    const int D = 148, cx = D / 2, cy = D / 2 - 6, arm = 42, half = arm / 2, inner = 24, len = 66;
+    box(d, cx - D / 2, cy - D / 2, D, D, COL_BLUE, LV_RADIUS_CIRCLE);
+    box(d, cx - D / 2 + 10, cy - D / 2 + 10, D - 20, D - 20, 0x1C3C8C, LV_RADIUS_CIRCLE);
+    button(d, cx - half, cy - len, arm, len - inner, COL_AMBER, SH_T, "Y+", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("move_y_plus"));
+    button(d, cx - half, cy + inner, arm, len - inner, COL_AMBER, SH_B, "Y-", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("move_y_minus"));
+    button(d, cx - len, cy - half, len - inner, arm, COL_AMBER, SH_L, "X-", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("move_x_minus"));
+    button(d, cx + inner, cy - half, len - inner, arm, COL_AMBER, SH_R, "X+", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("move_x_plus"));
+    button(d, cx - 20, cy - 20, 40, 40, 0xE08A00, SH_CIRCLE, "XY", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("home_x_and_y"));
+    button(d, 166, 0, 90, 64, COL_ICE, SH_T, "Z+", F20, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("move_z_plus"));
+    button(d, 166, 70, 90, 64, COL_ICE, SH_B, "Z-", F20, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("move_z_minus"));
+    button(d, 264, 0, 112, 40, COL_SKY, SH_R, "HOME ALL", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("home_all_axes"));
+    button(d, 264, 46, 112, 40, COL_SKY, SH_R, "HOME Z", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("home_z_axis"));
+    button(d, 264, 92, 112, 40, COL_TAN, SH_R, "MOTORS OFF", F16, LV_ALIGN_CENTER, press_cb, (void *)HA_E_K_BTN("release_motors"));
+}
+
+static void refresh_replicator(void)
+{
+    char b[64], s[64], u[16];
+    lcars_ha_value(HK_TEMP_UNIT, u, sizeof u);
+    int prog = lcars_ha_int(HK_K_PROGRESS, -1);
+    if (prog >= 0) {
+        snprintf(b, sizeof b, "%d%%", prog);
+        gauge_set(&ui.g_prog, prog, b);
+    } else {
+        gauge_set(&ui.g_prog, 0, "--");
+    }
+    ha_txt(HK_K_JOB_STATE, b, sizeof b);
+    ha_txt(HK_K_STATUS, s, sizeof s);
+    lv_label_set_text_fmt(ui.k_state, "%s", strcmp(b, "--") ? b : s);
+    if (!lcars_ha_value(HK_K_JOB_NAME, b, sizeof b) || !lcars_ha_is_avail(HK_K_JOB_NAME)) snprintf(b, sizeof b, "NO JOB");
+    lv_label_set_text(ui.k_name, b);
+    int layer = lcars_ha_int(HK_K_LAYER, -1), layers = lcars_ha_int(HK_K_LAYERS, -1);
+    if (layer >= 0 && layers > 0) lv_label_set_text_fmt(ui.k_layer, "LAYER %d / %d", layer, layers);
+    else lv_label_set_text(ui.k_layer, "LAYER --");
+    int rem = lcars_ha_int(HK_K_REMAIN, -1), el = lcars_ha_int(HK_K_ELAPSED, -1);
+    if (rem >= 0) lv_label_set_text_fmt(ui.k_time, "%dH %02dM LEFT  \xC2\xB7  %dM RUN", rem / 60, rem % 60, el < 0 ? 0 : el);
+    else lv_label_set_text(ui.k_time, "REMAINING --");
+
+    int noz = lcars_ha_int(HK_K_NOZZLE, -999), noz_t = lcars_ha_int(HK_K_NOZZLE_T, -999);
+    int bed = lcars_ha_int(HK_K_BED, -999), bed_t = lcars_ha_int(HK_K_BED_T, -999);
+    if (noz > -999) lv_label_set_text_fmt(ui.k_nozzle, "%d / %d%s", noz, noz_t > -999 ? noz_t : 0, u);
+    else lv_label_set_text(ui.k_nozzle, "--");
+    if (bed > -999) lv_label_set_text_fmt(ui.k_bed, "%d / %d%s", bed, bed_t > -999 ? bed_t : 0, u);
+    else lv_label_set_text(ui.k_bed, "--");
+    bool fahr = strchr(u, 'F') != NULL;
+    lv_chart_set_range(ui.chart, LV_CHART_AXIS_PRIMARY_Y, 0, fahr ? 600 : 320);
+    if (lv_tick_elaps(ui.chart_tick) >= 5000 && noz > -999) {   /* 60 points x 5 s */
+        ui.chart_tick = lv_tick_get();
+        lv_chart_set_next_value(ui.chart, ui.ser_noz, (lv_coord_t)noz);
+        lv_chart_set_next_value(ui.chart, ui.ser_bed, (lv_coord_t)(bed > -999 ? bed : 0));
+    }
+
+    int slot = lcars_ha_int(HK_K_ACE_SLOT, 0);
+    for (int i = 0; i < 4; i++) {
+        ha_txt((lcars_ha_key_t)(HK_K_ACE_1 + i), b, sizeof b);
+        if (strlen(b) > 8) b[8] = 0; /* "PLA HIGH SPEED" -> "PLA HIGH" */
+        lv_obj_t *l = lv_obj_get_child(ui.ace[i], 0);
+        lv_label_set_text(l, b);
+        lv_obj_center(l);
+        themed(ui.ace[i], slot == i + 1 ? COL_VIOLET : COL_TRACK, K_BG);
+        themed(l, slot == i + 1 ? COL_BLACK : COL_PEACH, K_TEXT);
+    }
 }
 
 /* ------------------------------------------------------------------ */
 /* Tab 5: System / settings                                            */
 /* ------------------------------------------------------------------ */
+static const char *const MODES[6] = { "green_alert", "yellow_alert", "red_alert", "blue_alert", "gray_alert", "black_alert" };
+
 static void bl_apply(int v)
 {
     lcars_hal_set_backlight((uint8_t)v);
@@ -1016,40 +1196,25 @@ static void bl_preset_cb(lv_event_t *e)
     bl_apply(v);
 }
 
-static void alert_btn_cb(lv_event_t *e)
+static void alert_mode_apply(const char *mode);
+
+static void set_alert_mode(const char *mode)
 {
-    (void)e;
-    lcars_ui_set_red_alert(!s_alert);
+    char extra[48];
+    snprintf(extra, sizeof extra, "\"option\":\"%s\"", mode);
+    lcars_ha_service("input_select", "select_option", HA_E_ALERT_MODE, extra);
+    ui.alert_local = true;
+    ui.alert_local_tick = lv_tick_get();
+    alert_mode_apply(mode);
 }
 
-static void dpad_cb(lv_event_t *e)
+static void mode_cb(lv_event_t *e)
 {
-    char k = (char)(intptr_t)lv_event_get_user_data(e);
-    const char *name = k == 'U' ? "UP" : k == 'D' ? "DOWN" : k == 'L' ? "LEFT" : k == 'R' ? "RIGHT" : "CENTRE";
-    /* keep the last 5 entries, newest first */
-    char *h = ui.dpad_hist;
-    size_t nl = strlen(name), hl = strlen(h);
-    if (hl > 0) {
-        /* make room: shift existing history right by name + '\n' */
-        if (nl + 1 + hl >= sizeof ui.dpad_hist) hl = sizeof ui.dpad_hist - nl - 2;
-        memmove(h + nl + 1, h, hl);
-        h[nl] = '\n';
-        h[nl + 1 + hl] = 0;
-    } else {
-        h[nl] = 0;
-    }
-    memcpy(h, name, nl);
-    int lines = 0;
-    for (char *p = h; *p; p++) {
-        if (*p == '\n' && ++lines == 5) { *p = 0; break; }
-    }
-    lv_label_set_text(ui.dpad_log, ui.dpad_hist);
-    if (ui.dpad_cb) ui.dpad_cb(k);
+    set_alert_mode(MODES[(int)(intptr_t)lv_event_get_user_data(e)]);
 }
 
 static void build_system(lv_obj_t *pnl)
 {
-    /* Display / backlight */
     lv_obj_t *a = bay(pnl, 0, 8, 400, 150, COL_SKY, "DISPLAY  //  BACKLIGHT");
     ui.bl_val = text_at(a, "--%", F34, COL_WHITE, 0, 0);
     ui.bl_slider = slider(a, 90, 14, 256, 22, 5, 100, COL_SKY);
@@ -1064,37 +1229,120 @@ static void build_system(lv_obj_t *pnl)
     }
     lv_label_set_text_fmt(ui.bl_val, "%d%%", lcars_hal_get_backlight());
 
-    /* Vertical telemetry bars */
     lv_obj_t *b = bay(pnl, 0, 176, 400, 262, COL_LILAC, "TELEMETRY");
     static const char *const vn[] = { "HEAP", "HEAP LOW", "PSRAM", "BATT", "BL" };
     static const uint32_t vc[] = { COL_ORANGE, COL_GOLD, COL_LILAC, COL_GREEN, COL_SKY };
     for (int i = 0; i < 5; i++) {
         int x = 8 + i * 70;
         ui.vbar_val[i] = text_at(b, "--", F20, vc[i], x, 0);
-        lv_obj_t *vb = hbar(b, x, 28, 44, 150, 100, vc[i]);
-        ui.vbar[i] = vb;
+        ui.vbar[i] = hbar(b, x, 28, 44, 150, 100, vc[i]);
         text_at(b, vn[i], F16, COL_PEACH, x, 184);
     }
 
-    /* D-pad: blue circle, amber cross */
-    lv_obj_t *c = bay(pnl, 420, 8, 420, 290, COL_ICE, "NAVIGATION  //  D-PAD");
-    const int D = 240, cx = D / 2 + 4, cy = D / 2 + 2, arm = 66, half = arm / 2, inner = 40, len = 104;
-    box(c, cx - D / 2, cy - D / 2, D, D, COL_BLUE, LV_RADIUS_CIRCLE);
-    box(c, cx - D / 2 + 16, cy - D / 2 + 16, D - 32, D - 32, 0x1C3C8C, LV_RADIUS_CIRCLE);
-    button(c, cx - half, cy - len, arm, len - inner, COL_AMBER, SH_T, "U", F26, LV_ALIGN_CENTER, dpad_cb, (void *)(intptr_t)'U');
-    button(c, cx - half, cy + inner, arm, len - inner, COL_AMBER, SH_B, "D", F26, LV_ALIGN_CENTER, dpad_cb, (void *)(intptr_t)'D');
-    button(c, cx - len, cy - half, len - inner, arm, COL_AMBER, SH_L, "L", F26, LV_ALIGN_CENTER, dpad_cb, (void *)(intptr_t)'L');
-    button(c, cx + inner, cy - half, len - inner, arm, COL_AMBER, SH_R, "R", F26, LV_ALIGN_CENTER, dpad_cb, (void *)(intptr_t)'R');
-    button(c, cx - 32, cy - 32, 64, 64, 0xE08A00, SH_CIRCLE, "OK", F20, LV_ALIGN_CENTER, dpad_cb, (void *)(intptr_t)'C');
-    text_at(c, "INPUT LOG", F20, COL_ICE, 270, 0);
-    box(c, 270, 28, 106, 4, COL_ICE, 0);
-    ui.dpad_log = text_at(c, "--", F20, COL_PEACH, 270, 40);
-    lv_obj_set_style_text_line_space(ui.dpad_log, 2, 0);
+    lv_obj_t *c = bay(pnl, 420, 8, 420, 230, COL_ICE, "HOME ASSISTANT LINK");
+    ui.link_big = text_at(c, "--", F34, COL_WHITE, 0, 0);
+    ui.link_info = text_at(c, "", F16, COL_PEACH, 0, 46);
+    lv_obj_set_style_text_line_space(ui.link_info, 2, 0);
 
-    /* Red alert + system info */
-    lv_obj_t *d = bay(pnl, 420, 316, 420, 122, COL_RED, "ALERT STATUS");
-    ui.alert_btn = button(d, 0, 6, 180, 56, COL_RED, SH_PILL, "RED ALERT", F26, LV_ALIGN_CENTER, alert_btn_cb, NULL);
-    ui.sysinfo = text_at(d, "", F16, COL_TAN, 196, 0);
+    lv_obj_t *d = bay(pnl, 420, 256, 420, 182, COL_RED, "ALERT CONDITION  //  LCARDS");
+    static const char *const ml[6] = { "GREEN", "YELLOW", "RED", "BLUE", "GRAY", "BLACK" };
+    for (int i = 0; i < 6; i++) {
+        uint32_t col = mode_col(MODES[i]);
+        shape_t sh = i % 3 == 0 ? SH_L : i % 3 == 2 ? SH_R : SH_SQ;
+        ui.mode_btn[i] = button(d, (i % 3) * 126, (i / 3) * 50, 120, 44, col, sh, ml[i], F20, LV_ALIGN_CENTER,
+                                mode_cb, (void *)(intptr_t)i);
+    }
+    ui.sysinfo = text_at(d, "", F16, COL_TAN, 0, 104);
+}
+
+static const char *link_name(lcars_ha_link_t l)
+{
+    switch (l) {
+    case HA_LINK_OK: return "ONLINE";
+    case HA_LINK_CONNECTING: return "LINKING";
+    case HA_LINK_AUTH_FAILED: return "TOKEN REJECTED";
+    case HA_LINK_ERROR: return "NO REPLY";
+    case HA_LINK_WIFI_DOWN: return "WI-FI DOWN";
+    default: return "NOT CONFIGURED";
+    }
+}
+
+static void refresh_system_link(const lcars_ha_stat_t *st)
+{
+    lv_label_set_text(ui.link_big, link_name(st->link));
+    themed(ui.link_big, st->link == HA_LINK_OK ? COL_GREEN : st->link == HA_LINK_CONNECTING ? COL_GOLD : COL_RED, K_TEXT);
+    lv_label_set_text_fmt(ui.link_info,
+                          "NETWORK  %s\nADDRESS  %s     SIGNAL  %d DBM\n"
+                          "POLLS  %u OK  /  %u FAILED     LAST %u MS\n"
+                          "COMMANDS  %u OK  /  %u FAILED\nHTTP  %d",
+                          st->ssid[0] ? st->ssid : "--", st->ip[0] ? st->ip : "--", st->rssi,
+                          (unsigned)st->polls_ok, (unsigned)st->polls_err, (unsigned)st->last_ms,
+                          (unsigned)st->calls_ok, (unsigned)st->calls_err, st->http_status);
+}
+
+/* ------------------------------------------------------------------ */
+/* Alert condition (HA input_select <-> Red Alert visuals)             */
+/* ------------------------------------------------------------------ */
+static void alert_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    ui.flash_phase = !ui.flash_phase;
+    if (ui.flash_phase) lv_obj_clear_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < ui.nflash; i++) {
+        if (ui.flash_phase) themed_reapply(ui.flash[i]);
+        else lv_obj_set_style_bg_color(ui.flash[i], lv_color_hex(0x550000), 0);
+    }
+}
+
+static void red_alert_visuals(bool on)
+{
+    if (on == s_alert) return;
+    s_alert = on;
+    themed_reapply_all();
+    if (on) {
+        lv_obj_add_flag(ui.title, LV_OBJ_FLAG_HIDDEN);
+        ui.flash_phase = false;
+        alert_timer_cb(NULL);
+        ui.alert_timer = lv_timer_create(alert_timer_cb, 600, NULL);
+    } else {
+        if (ui.alert_timer) lv_timer_del(ui.alert_timer);
+        ui.alert_timer = NULL;
+        lv_obj_add_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(ui.title, LV_OBJ_FLAG_HIDDEN);
+        themed_reapply_all();
+    }
+}
+
+static void alert_mode_apply(const char *mode)
+{
+    if (!mode[0] || !strcmp(mode, ui.alert_mode)) return;
+    snprintf(ui.alert_mode, sizeof ui.alert_mode, "%s", mode);
+    char name[24];
+    snprintf(name, sizeof name, "%s", mode);
+    char *us = strchr(name, '_');
+    if (us) *us = 0;
+    upcase(name);
+    lv_label_set_text_fmt(ui.cond_lbl, "CONDITION %s", name);
+    lv_obj_center(ui.cond_lbl);
+    themed(ui.cond_box, mode_col(mode), K_BG);
+    for (int i = 0; i < 6; i++) {
+        lv_obj_set_style_border_width(lv_obj_get_child(ui.mode_btn[i], 0), strcmp(MODES[i], mode) ? 0 : 4, 0);
+        lv_obj_set_style_border_color(lv_obj_get_child(ui.mode_btn[i], 0), lv_color_hex(COL_WHITE), 0);
+        lv_obj_set_style_border_opa(lv_obj_get_child(ui.mode_btn[i], 0), LV_OPA_COVER, 0);
+    }
+    red_alert_visuals(strstr(mode, "red") != NULL);
+}
+
+void lcars_ui_set_red_alert(bool on)
+{
+    if (!ui.root) return;
+    set_alert_mode(on ? "red_alert" : "green_alert");
+}
+
+bool lcars_ui_get_red_alert(void)
+{
+    return s_alert;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1114,14 +1362,31 @@ static int pct_used(uint32_t free_b, uint32_t total)
     return (int)(100ull * (total - free_b) / total);
 }
 
+static void refresh_ha(void)
+{
+    lcars_ha_stat_t st;
+    lcars_ha_get_stat(&st);
+    refresh_ops(&st);
+    refresh_system_link(&st);
+    refresh_mesh();
+    refresh_holiday();
+    refresh_replicator();
+    for (int i = 0; i < s_ntogs; i++) tog_render(&s_togs[i]);
+
+    char mode[24];
+    bool local = ui.alert_local && lv_tick_elaps(ui.alert_local_tick) < HOLD_MS;
+    if (!local && lcars_ha_value(HK_ALERT_MODE, mode, sizeof mode) && lcars_ha_is_avail(HK_ALERT_MODE)) {
+        ui.alert_local = false;
+        alert_mode_apply(mode);
+    }
+}
+
 void lcars_ui_refresh_live(void)
 {
     if (!ui.root) return;
     lcars_time_t t;
-    char buf[160];
     if (lcars_hal_get_time(&t)) {
         static const char *const wd[] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
-        /* Zeller-free weekday: Sakamoto */
         static const int tt[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
         int y = t.year - (t.month < 3);
         int w = (y + y / 4 - y / 100 + y / 400 + tt[(t.month - 1) % 12] + t.day) % 7;
@@ -1141,14 +1406,7 @@ void lcars_ui_refresh_live(void)
 
     lcars_mem_t m;
     lcars_hal_get_mem(&m);
-    char hb[16], pb[16];
-    fmt_bytes(hb, sizeof hb, m.heap_free);
-    fmt_bytes(pb, sizeof pb, m.psram_free);
     uint8_t bl = lcars_hal_get_backlight();
-    snprintf(buf, sizeof buf, "HEAP %s FREE  \xC2\xB7  PSRAM %s FREE  \xC2\xB7  BL %d%%  \xC2\xB7  %s",
-             hb, pb, bl, lcars_hal_platform_name());
-    lv_label_set_text(ui.status, buf);
-
     int v[5];
     v[0] = pct_used(m.heap_free, m.heap_total);
     v[1] = pct_used(m.heap_min_free, m.heap_total);
@@ -1161,61 +1419,34 @@ void lcars_ui_refresh_live(void)
         else lv_label_set_text_fmt(ui.vbar_val[i], "%d%%", v[i]);
     }
 
+    char hb[16], pb[16];
+    fmt_bytes(hb, sizeof hb, m.heap_free);
+    fmt_bytes(pb, sizeof pb, m.psram_free);
     uint32_t up = lcars_hal_uptime_s();
-    lv_label_set_text_fmt(ui.sysinfo, "PLATFORM  %s\nLVGL  %d.%d.%d\nUPTIME  %ud %02u:%02u:%02u\nDISPLAY  1024 x 600",
+    lv_label_set_text_fmt(ui.sysinfo, "%s  \xC2\xB7  LVGL %d.%d.%d  \xC2\xB7  UP %ud %02u:%02u:%02u\nHEAP %s  \xC2\xB7  PSRAM %s FREE",
                           lcars_hal_platform_name(), LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH,
                           (unsigned)(up / 86400), (unsigned)(up / 3600 % 24), (unsigned)(up / 60 % 60),
-                          (unsigned)(up % 60));
+                          (unsigned)(up % 60), hb, pb);
+
+    confirm_tick();
+    uint32_t gen = lcars_ha_generation();
+    if (gen != ui.ha_gen) {
+        ui.ha_gen = gen;
+        refresh_ha();
+    } else {
+        /* expire optimistic holds even without new data */
+        for (int i = 0; i < s_ntogs; i++)
+            if (s_togs[i].local >= 0 && lv_tick_elaps(s_togs[i].local_tick) >= HOLD_MS) {
+                s_togs[i].local = -1;
+                tog_render(&s_togs[i]);
+            }
+    }
 }
 
 static void live_timer_cb(lv_timer_t *t)
 {
     (void)t;
     lcars_ui_refresh_live();
-}
-
-/* ------------------------------------------------------------------ */
-/* Red alert                                                           */
-/* ------------------------------------------------------------------ */
-static void alert_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    ui.flash_phase = !ui.flash_phase;
-    if (ui.flash_phase) lv_obj_clear_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
-    for (int i = 0; i < ui.nflash; i++) {
-        if (ui.flash_phase) themed_reapply(ui.flash[i]);
-        else lv_obj_set_style_bg_color(ui.flash[i], lv_color_hex(0x550000), 0);
-    }
-}
-
-void lcars_ui_set_red_alert(bool on)
-{
-    if (!ui.root || on == s_alert) return;
-    s_alert = on;
-    themed_reapply_all();
-    if (on) {
-        lv_label_set_text(ui.cond_lbl, "CONDITION RED");
-        lv_label_set_text(button_label(ui.alert_btn), "STAND DOWN");
-        lv_obj_add_flag(ui.title, LV_OBJ_FLAG_HIDDEN);
-        ui.flash_phase = false;
-        alert_timer_cb(NULL);
-        ui.alert_timer = lv_timer_create(alert_timer_cb, 600, NULL);
-    } else {
-        if (ui.alert_timer) lv_timer_del(ui.alert_timer);
-        ui.alert_timer = NULL;
-        lv_obj_add_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(ui.title, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(ui.cond_lbl, "CONDITION GREEN");
-        lv_label_set_text(button_label(ui.alert_btn), "RED ALERT");
-        themed_reapply_all();
-    }
-    lv_obj_center(ui.cond_lbl);
-}
-
-bool lcars_ui_get_red_alert(void)
-{
-    return s_alert;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1234,53 +1465,13 @@ void lcars_ui_show_tab(lcars_tab_t tab)
     themed(ui.title, TAB_COLS[tab], K_TEXT);
 }
 
-void lcars_ui_set_zigbee_lqi(int idx, uint8_t lqi)
-{
-    if (!ui.root || idx <= 0 || idx >= LCARS_MESH_MAX) return;
-    s_mesh[idx].lqi = lqi;
-    uint32_t c = lqi_col(lqi);
-    lv_bar_set_value(ui.mesh_bar[idx], lqi, LV_ANIM_ON);
-    themed(ui.mesh_bar[idx], c, K_BAR);
-    lv_label_set_text_fmt(ui.mesh_val[idx], "%d", lqi);
-    themed(ui.mesh_val[idx], c, K_TEXT);
-    if (ui.mesh_line[idx]) themed(ui.mesh_line[idx], c, K_LINE);
-    if (ui.mesh_sel == idx) mesh_select(idx);
-}
-
-void lcars_ui_set_power_kw(float kw)
-{
-    char b[24];
-    int t = (int)(kw * 10.0f + 0.5f);
-    snprintf(b, sizeof b, "%d.%d KW", t / 10, t % 10);
-    gauge_set(&ui.g_power, t, b); /* 0..10 kW */
-}
-
-void lcars_ui_set_indoor_temp_c(float c)
-{
-    char b[24];
-    int t = (int)(c * 10.0f + (c >= 0 ? 0.5f : -0.5f));
-    snprintf(b, sizeof b, "%d.%d\xC2\xB0", t / 10, (t < 0 ? -t : t) % 10);
-    gauge_set(&ui.g_temp, (t - 100) * 100 / 250, b); /* 10..35 °C */
-}
-
-void lcars_ui_set_humidity_pct(int pct)
-{
-    char b[24];
-    snprintf(b, sizeof b, "%d%%", pct);
-    gauge_set(&ui.g_hum, pct, b);
-}
-
-void lcars_ui_set_dpad_cb(lcars_dpad_cb_t cb)
-{
-    ui.dpad_cb = cb;
-}
-
 void lcars_ui_create(lv_obj_t *parent)
 {
     if (!parent) parent = lv_scr_act();
     memset(&ui, 0, sizeof ui);
     s_nthemed = 0;
-    s_npairs = 0;
+    s_ntogs = 0;
+    s_nconfirms = 0;
     s_alert = false;
 
     lv_obj_set_style_bg_color(parent, lv_color_hex(COL_BLACK), 0);
@@ -1297,10 +1488,12 @@ void lcars_ui_create(lv_obj_t *parent)
     build_ops(ui.panel[LCARS_TAB_OPS]);
     build_mesh(ui.panel[LCARS_TAB_MESH]);
     build_holiday(ui.panel[LCARS_TAB_HOLIDAY]);
-    build_sensors(ui.panel[LCARS_TAB_SENSORS]);
+    build_replicator(ui.panel[LCARS_TAB_REPLICATOR]);
     build_system(ui.panel[LCARS_TAB_SYSTEM]);
 
+    alert_mode_apply("green_alert");
     lcars_ui_show_tab(LCARS_TAB_OPS);
+    ui.ha_gen = lcars_ha_generation() - 1; /* force a first HA refresh */
     lcars_ui_refresh_live();
     lv_timer_create(live_timer_cb, 1000, NULL);
 }

@@ -202,6 +202,16 @@ extern "C" void app_main(void)
     lv_scr_load(lcars_scr);
     bsp_display_unlock();
     ESP_LOGI(TAG, "LCARS console started");
+
+    /* Wi-Fi + Home Assistant link. The hosted C6 can take a few seconds to
+     * come up, so start it off the main path; the UI shows the link state. */
+    xTaskCreate([](void *) {
+        esp_err_t ha_err = lcars_ha_esp_start();
+        if (ha_err != ESP_OK) {
+            ESP_LOGW(TAG, "Home Assistant link not started: %s", esp_err_to_name(ha_err));
+        }
+        vTaskDelete(NULL);
+    }, "lcars_ha_start", 6144, NULL, 3, NULL);
 #else
     bsp_display_lock(0);
 

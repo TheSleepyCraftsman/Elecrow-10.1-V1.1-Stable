@@ -55,7 +55,9 @@ file(GLOB UI_FONTS ${UI_DIR}/fonts/*.c)
 add_executable(lcars_sim
   main.c
   hal_sim.c
+  ha_sim.c
   ${UI_DIR}/lcars_ui.c
+  ${UI_DIR}/lcars_ha_model.c
   ${UI_FONTS})
 target_include_directories(lcars_sim PRIVATE ${UI_DIR}/include)
 target_link_libraries(lcars_sim PRIVATE lvgl SDL2::SDL2)

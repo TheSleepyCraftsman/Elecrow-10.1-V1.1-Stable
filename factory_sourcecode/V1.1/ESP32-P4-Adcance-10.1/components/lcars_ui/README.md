@@ -15,21 +15,35 @@ components/lcars_ui/
   Kconfig                 CONFIG_LCARS_UI_ENABLE, CONFIG_LCARS_UI_DEFAULT_BACKLIGHT
 ```
 
-## Tabs
+## Tabs (bound to Home Assistant)
 
-| # | Tab | Contents |
-|---|-----|----------|
-| 1 | OPS | Bracketed bays, three arc gauges (load / temp / humidity), condition panel, four opposing paired controls |
-| 2 | MESH | Zigbee topology (coordinator → routers → end devices, links coloured by LQI) + LQI bar list; tap a node or row for details |
-| 3 | HOLIDAY | Holiday-mode master, schedule, ALL DARK, three WLED controllers (on/off, brightness, effect, colour), four ESPHome nodes |
-| 4 | SENSORS | Six room tiles; tap one to plot it against outside on the 24 h chart; pressure / CO2 / PM2.5 |
-| 5 | SYSTEM | Live backlight slider + presets, vertical telemetry bars (heap, heap low-water, PSRAM, battery, backlight), blue-circle / amber-cross D-pad with input log, Red Alert |
+The tabs mirror the HA "Overview" dashboard views. Every value is live.
 
-Live today, through `lcars_hal.h` and refreshed every second: clock and date
-(plus a playful stardate), battery, heap / PSRAM, backlight, uptime. Everything
-else is static demo data. The setters in `lcars_ui.h`
-(`lcars_ui_set_zigbee_lqi`, `lcars_ui_set_power_kw`, ...) are the hooks for
-the later Home Assistant / Z2M binding.
+| # | Tab | Contents | HA view |
+|---|-----|----------|---------|
+| 1 | OPS | Alert condition, house load (Zigbee outlets), outside temp / humidity, status of HA link, Z2M bridge, water leak, fuses, WLED and ESPHome; Christmas / Zigbee main / porch / garage controls | Home, Bridge Console |
+| 2 | MESH | 15 Zigbee2MQTT devices on an LQI scope (rings: routers, bulbs, end devices) and LQI bars; permit join | Z2M Diagnostics |
+| 3 | HOLIDAY | Christmas lighting, auto schedule (dusk to 20:30), ALL DARK (two-tap), 6 WLED (on/off, brightness, preset), 5 ESPHome relay nodes | Holiday Ops |
+| 4 | REPLICATOR | Kobra S1 progress, job, layers, time; nozzle / bed temps with 5-min chart; printer power; pause / resume / cancel (two-tap); ACE Pro slots; gantry jog and homing | Replicator Bay |
+| 5 | SYSTEM | Backlight, heap / PSRAM / battery bars, HA link diagnostics, alert mode (green / yellow / red / blue / gray / black) | - |
+
+Removed from the original prototype because HA has nothing behind them:
+room climate tiles, CO2 / PM2.5 / pressure, climate / security / scene
+controls, and the made-up mesh devices.
+
+## Home Assistant link
+
+* `lcars_ha_model.c` lists every value as one Jinja expression. The device
+  renders all of them with a single `POST /api/template` every 2 s.
+* Controls call `POST /api/services/<domain>/<service>`; the tap shows at once
+  and the next poll (0.4 s later) confirms it.
+* Wi-Fi runs on the ESP32-C6 through esp_hosted. With an empty SSID the
+  network the C6 remembers is used.
+* Credentials: copy `port/lcars_secrets.example.h` to `port/lcars_secrets.h`
+  (git-ignored) and set `LCARS_HA_TOKEN` (HA profile -> Security ->
+  Long-lived access tokens). SYSTEM shows the link state and HTTP status.
+* Red Alert follows `input_select.lcards_alert_mode`, so the panel and the
+  LCARdS dashboard share one alert condition.
 
 ## Wiring it into main.cpp
 
