@@ -5,6 +5,12 @@ like the factory BSP. The chip's percentage is voltage-based and jumps ~20
 points when the charger is plugged in, so `battery_level` is a smoothed
 estimate (same rules as the claude-lcars firmware); `raw_level` is the chip's
 own figure.
+
+No low-battery shutdown on purpose. On 2026-12-13 a test build that called
+esp_deep_sleep_start() on this board (rev 1.3 engineering-sample P4) left the
+P4 dead: no ROM output, no download mode, and it overheats whenever it leaves
+reset. Do not add deep sleep here. If a cutoff is ever needed, blank the
+backlight and idle instead.
 """
 import esphome.codegen as cg
 from esphome.components import binary_sensor, i2c, sensor
