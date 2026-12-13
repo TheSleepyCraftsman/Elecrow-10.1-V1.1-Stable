@@ -68,6 +68,30 @@ void battery_info_task(void *param)
 extern esp_lcd_touch_handle_t tp;
 static int s_prev_brightness = 0;
 static bool s_enter_sleep_flag = false;
+
+/* While the backlight is off, a transparent full-screen object on the top
+ * layer takes the touch, so the tap that wakes the screen cannot also press
+ * whatever button sits under the finger. It removes itself on release. */
+static lv_obj_t *s_wake_shield = NULL;
+static void wake_shield_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        lv_obj_del_async(lv_event_get_target(e));
+        s_wake_shield = NULL;
+    }
+}
+
+static void wake_shield_raise(void)
+{
+    if (s_wake_shield) return;
+    s_wake_shield = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_wake_shield);
+    lv_obj_set_size(s_wake_shield, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_wake_shield, wake_shield_cb, LV_EVENT_ALL, NULL);
+}
+
 void touch_detect_task(void *param)
 {
     while (1)
@@ -87,13 +111,15 @@ void touch_detect_task(void *param)
         }
         else {
             /* Inactive for > 60 seconds: turn off backlight */
-            if (!s_enter_sleep_flag) {
+            if (!s_enter_sleep_flag && bsp_display_lock(pdMS_TO_TICKS(100))) {
+                wake_shield_raise();
+                bsp_display_unlock();
                 s_enter_sleep_flag = true;
                 s_prev_brightness = bsp_display_brightness_get();
                 bsp_display_brightness_set(0);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(500));
+        vTaskDelay(pdMS_TO_TICKS(200));
     }
 }
 

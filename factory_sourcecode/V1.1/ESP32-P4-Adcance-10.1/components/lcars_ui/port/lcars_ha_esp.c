@@ -138,7 +138,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = data;
         s_wifi_up = false;
-        s_reconnect_at = esp_timer_get_time() / 1000 + 3000; /* ha_task retries */
+        s_reconnect_at = esp_timer_get_time() / 1000 + 1000; /* ha_task retries */
         ESP_LOGW(TAG, "Wi-Fi disconnected (reason %d), retrying", d ? d->reason : -1);
         if (LCARS_HA_TOKEN[0]) set_link(HA_LINK_WIFI_DOWN, 0);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -360,7 +360,8 @@ static bool ws_open(void)
     snprintf(auth, sizeof auth, "{\"type\":\"auth\",\"access_token\":\"%s\"}", LCARS_HA_TOKEN);
     bool sent_auth = false;
     for (int i = 0; i < 4; i++) {
-        int n = ws_read(5000);
+        int n = ws_read(2500);   /* HA answers in ms; a miss right after
+                                  * Wi-Fi comes up is cheaper to retry */
         if (n <= 0) {
             ESP_LOGW(TAG, "handshake read %d (opcode %d)", n, (int)esp_transport_ws_get_read_opcode(s_ws));
             break;
@@ -479,7 +480,7 @@ static void ha_task(void *arg)
     bool configured = LCARS_HA_TOKEN[0] != 0;
     if (!configured) ESP_LOGW(TAG, "No Home Assistant token: set LCARS_HA_TOKEN in lcars_secrets.h");
     int64_t next_rssi = 0, next_open = 0, next_ping = 0, last_rx = 0;
-    int backoff = 2000;
+    int backoff = 500;   /* first retry fast: boot shows blanks until data */
     for (;;) {
         int64_t now = esp_timer_get_time() / 1000;
         if (!s_wifi_up && s_reconnect_at && now >= s_reconnect_at) {
@@ -505,7 +506,7 @@ static void ha_task(void *arg)
             if (now < next_open) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
             set_link(HA_LINK_CONNECTING, 0);
             if (ws_open()) {
-                backoff = 2000;
+                backoff = 500;
                 last_rx = next_ping = esp_timer_get_time() / 1000;
                 next_ping += WS_PING_MS;
             } else {
