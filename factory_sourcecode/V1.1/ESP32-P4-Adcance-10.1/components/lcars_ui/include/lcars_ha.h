@@ -64,6 +64,7 @@ typedef enum {
     HK_K_ACE_1, HK_K_ACE_2, HK_K_ACE_3, HK_K_ACE_4,
     HK_K_ACE_TEMP,
 
+    HK_Z2M_ONLINE,      /* "online/total" Zigbee devices (linkquality sensors) */
     HK_COUNT
 } lcars_ha_key_t;
 

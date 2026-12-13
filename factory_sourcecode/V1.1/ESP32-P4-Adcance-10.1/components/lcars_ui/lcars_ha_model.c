@@ -28,6 +28,10 @@
 #define POWER_LIST "['sensor.zigbee_main_power','sensor.zigbee_outlet_b_power','sensor.zigbee_outlet_c_power'," \
                    "'sensor.zigbee_outlet_d_power','sensor.zigbee_garage_outlet_power']"
 
+/* every Zigbee device on the mesh: its linkquality sensor goes unavailable
+ * when Zigbee2MQTT marks the device offline (same order as LCARS_MESH[]) */
+#define ZB_LIST "['sensor.0xa4c138199391ffff_linkquality','sensor.0x54ef44100154c3cc_linkquality','sensor.makerspace_linkquality','sensor.0x4ce175b49cef0000_linkquality','sensor.0x4ce175b47e5f0000_linkquality','sensor.0x4ce175535bb30000_linkquality','sensor.0x4ce175b499050000_linkquality','sensor.zigbee_porch_light_a_linkquality','sensor.0xc890a81e9fde0000_linkquality','sensor.0x1c784ba10dfa0000_linkquality','sensor.0x1c784ba12dde0000_linkquality','sensor.quad_button_linkquality','sensor.moisture_sensor_linkquality','sensor.esphome_telemetry_a_linkquality','sensor.0x7c0c5ffffecbeef8_linkquality']"
+
 #define KOBRA(x) "states('sensor.anycubic_kobra_s1_" x "')"
 
 /* Expressions are wrapped in {{ }} by the transport unless they already
@@ -46,6 +50,7 @@ const char *const LCARS_HA_EXPR[HK_COUNT] = {
     [HK_LOAD_W] = POWER_LIST "|map('states')|map('float',0)|sum|round(0)|int",
     [HK_WLED_ONLINE] = ONLINE(WLED_LIST),
     [HK_ESPH_ONLINE] = ONLINE(ESPH_LIST),
+    [HK_Z2M_ONLINE] = ONLINE(ZB_LIST),
     [HK_XMAS] = ST("input_boolean.christmas_lighting_on"),
     [HK_ZB_MAIN] = ST("switch.zigbee_main"),
     [HK_PORCH_A] = ST("light.zigbee_porch_light_a"),

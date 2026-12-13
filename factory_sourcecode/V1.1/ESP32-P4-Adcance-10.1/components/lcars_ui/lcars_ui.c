@@ -862,8 +862,16 @@ static void refresh_ops(const lcars_ha_stat_t *st)
               : st->link == HA_LINK_UNCONFIGURED ? "NO CONFIG" : st->link == HA_LINK_WIFI_DOWN ? "NO WI-FI"
               : st->link == HA_LINK_CONNECTING ? "LINKING" : "NO REPLY",
            st->link == HA_LINK_OK ? COL_GREEN : COL_RED);
-    if (!lcars_ha_is_avail(HK_Z2M_BRIDGE)) st_set(1, "--", COL_TAN);
-    else st_set(1, lcars_ha_is_on(HK_Z2M_BRIDGE) ? "ONLINE" : "OFFLINE", lcars_ha_is_on(HK_Z2M_BRIDGE) ? COL_GREEN : COL_RED);
+    /* Zigbee2MQTT: devices online out of the mesh, or the bridge itself down */
+    int zon = 0, ztot = 0;
+    if (lcars_ha_is_avail(HK_Z2M_BRIDGE) && !lcars_ha_is_on(HK_Z2M_BRIDGE)) st_set(1, "BRIDGE DOWN", COL_RED);
+    else if (lcars_ha_value(HK_Z2M_ONLINE, b, sizeof b) && sscanf(b, "%d/%d", &zon, &ztot) == 2 && ztot > 0) {
+        char o[24];
+        snprintf(o, sizeof o, "%d/%d ONLINE", zon, ztot);
+        st_set(1, o, zon == ztot ? COL_GREEN : zon ? COL_GOLD : COL_RED);
+    } else {
+        st_set(1, "--", COL_TAN);
+    }
     if (!lcars_ha_is_avail(HK_WATER_LEAK)) st_set(2, "--", COL_TAN);
     else st_set(2, lcars_ha_is_on(HK_WATER_LEAK) ? "LEAK!" : "DRY", lcars_ha_is_on(HK_WATER_LEAK) ? COL_RED : COL_GREEN);
     int blown = 0, rep = 0;
