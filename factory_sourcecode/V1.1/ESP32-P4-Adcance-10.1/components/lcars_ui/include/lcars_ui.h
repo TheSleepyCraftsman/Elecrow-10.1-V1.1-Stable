@@ -44,6 +44,9 @@ void lcars_ui_show_tab(lcars_tab_t tab);
 void lcars_ui_set_red_alert(bool on);
 bool lcars_ui_get_red_alert(void);
 
+/** True while the alert banner is in its hidden flash phase (or no alert). */
+bool lcars_ui_alert_banner_hidden(void);
+
 /* Force an immediate refresh of the live readouts. */
 void lcars_ui_refresh_live(void);
 

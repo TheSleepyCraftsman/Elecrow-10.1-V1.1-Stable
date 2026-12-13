@@ -113,23 +113,42 @@ typedef struct {
 #define MAX_THEMED 900
 static themed_t s_themed[MAX_THEMED];
 static int s_nthemed;
-static bool s_alert;
+/* Alert condition, mirroring the LCARdS dashboard: every mode but green
+ * recolours the console into its own ramp and flashes its banner. */
+typedef struct {
+    const char *key;        /* input_select option */
+    const char *banner;
+    uint32_t ramp[5];       /* by source luminance: >200, >150, >100, >50, rest */
+    uint32_t banner_col;
+    uint32_t flash_col;     /* elbow colour in the off phase */
+} alert_def_t;
+
+static const alert_def_t ALERTS[] = {
+    { "red_alert",    "RED ALERT  //  ALL HANDS",
+      { 0xFF7766, 0xFF4433, 0xCC2222, 0x881111, 0x330808 }, 0xFF4444, 0x550000 },
+    { "yellow_alert", "YELLOW ALERT  //  STAND BY",
+      { 0xFFE680, 0xFFCC33, 0xCC9900, 0x806000, 0x332600 }, 0xFFCC33, 0x4D3A00 },
+    { "blue_alert",   "BLUE ALERT  //  LANDING PROTOCOL",
+      { 0xAAD4FF, 0x5599FF, 0x2F5FD0, 0x1A3380, 0x0A1433 }, 0x66AAFF, 0x0D1A40 },
+    { "gray_alert",   "GRAY ALERT  //  POWER CONSERVATION",
+      { 0xEEEEEE, 0xBBBBBB, 0x888888, 0x555555, 0x222222 }, 0xCCCCCC, 0x333333 },
+    { "black_alert",  "BLACK ALERT  //  SPORE DRIVE",
+      { 0x8A8A8A, 0x666666, 0x444444, 0x2C2C2C, 0x161616 }, 0xFFFFFF, 0xFFFFFF },
+};
+#define ALERT_N ((int)(sizeof ALERTS / sizeof ALERTS[0]))
+static const alert_def_t *s_alert;   /* NULL = green / normal */
 
 static uint32_t alert_map(uint32_t c)
 {
-    if (c == COL_BLACK) return COL_BLACK;
+    if (c == COL_BLACK || !s_alert) return c;
     int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
     int l = (r * 30 + g * 59 + b * 11) / 100;
-    if (l > 200) return 0xFF7766;
-    if (l > 150) return 0xFF4433;
-    if (l > 100) return 0xCC2222;
-    if (l > 50)  return 0x881111;
-    return 0x330808;
+    return s_alert->ramp[l > 200 ? 0 : l > 150 ? 1 : l > 100 ? 2 : l > 50 ? 3 : 4];
 }
 
 static void themed_apply(const themed_t *t)
 {
-    lv_color_t c = lv_color_hex(s_alert ? alert_map(t->col) : t->col);
+    lv_color_t c = lv_color_hex(alert_map(t->col));
     switch (t->kind) {
     case K_BG:     lv_obj_set_style_bg_color(t->obj, c, 0); break;
     case K_TEXT:   lv_obj_set_style_text_color(t->obj, c, 0); break;
@@ -1401,36 +1420,38 @@ static void refresh_system_link(const lcars_ha_stat_t *st)
 }
 
 /* ------------------------------------------------------------------ */
-/* Alert condition (HA input_select <-> Red Alert visuals)             */
+/* Alert condition (HA input_select <-> console alert visuals)         */
 /* ------------------------------------------------------------------ */
 static void alert_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    if (!s_alert) return;
     ui.flash_phase = !ui.flash_phase;
     if (ui.flash_phase) lv_obj_clear_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < ui.nflash; i++) {
         if (ui.flash_phase) themed_reapply(ui.flash[i]);
-        else lv_obj_set_style_bg_color(ui.flash[i], lv_color_hex(0x550000), 0);
+        else lv_obj_set_style_bg_color(ui.flash[i], lv_color_hex(s_alert->flash_col), 0);
     }
 }
 
-static void red_alert_visuals(bool on)
+static void alert_visuals(const alert_def_t *a)
 {
-    if (on == s_alert) return;
-    s_alert = on;
+    if (a == s_alert) return;
+    s_alert = a;
     themed_reapply_all();
-    if (on) {
+    if (a) {
+        lv_label_set_text(ui.alert_banner, a->banner);
+        lv_obj_set_style_text_color(ui.alert_banner, lv_color_hex(a->banner_col), 0);
         lv_obj_add_flag(ui.title, LV_OBJ_FLAG_HIDDEN);
         ui.flash_phase = false;
         alert_timer_cb(NULL);
-        ui.alert_timer = lv_timer_create(alert_timer_cb, 600, NULL);
+        if (!ui.alert_timer) ui.alert_timer = lv_timer_create(alert_timer_cb, 600, NULL);
     } else {
         if (ui.alert_timer) lv_timer_del(ui.alert_timer);
         ui.alert_timer = NULL;
         lv_obj_add_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(ui.title, LV_OBJ_FLAG_HIDDEN);
-        themed_reapply_all();
     }
 }
 
@@ -1451,7 +1472,10 @@ static void alert_mode_apply(const char *mode)
         lv_obj_set_style_border_color(lv_obj_get_child(ui.mode_btn[i], 0), lv_color_hex(COL_WHITE), 0);
         lv_obj_set_style_border_opa(lv_obj_get_child(ui.mode_btn[i], 0), LV_OPA_COVER, 0);
     }
-    red_alert_visuals(strstr(mode, "red") != NULL);
+    const alert_def_t *def = NULL;
+    for (int i = 0; i < ALERT_N; i++)
+        if (!strcmp(ALERTS[i].key, mode)) def = &ALERTS[i];
+    alert_visuals(def);
 }
 
 void lcars_ui_set_red_alert(bool on)
@@ -1460,9 +1484,14 @@ void lcars_ui_set_red_alert(bool on)
     set_alert_mode(on ? "red_alert" : "green_alert");
 }
 
+bool lcars_ui_alert_banner_hidden(void)
+{
+    return !ui.alert_banner || lv_obj_has_flag(ui.alert_banner, LV_OBJ_FLAG_HIDDEN);
+}
+
 bool lcars_ui_get_red_alert(void)
 {
-    return s_alert;
+    return s_alert == &ALERTS[0];
 }
 
 /* ------------------------------------------------------------------ */
@@ -1592,7 +1621,7 @@ void lcars_ui_create(lv_obj_t *parent)
     s_nthemed = 0;
     s_ntogs = 0;
     s_nconfirms = 0;
-    s_alert = false;
+    s_alert = NULL;
 
     lv_obj_set_style_bg_color(parent, lv_color_hex(COL_BLACK), 0);
     lv_obj_set_style_bg_opa(parent, LV_OPA_COVER, 0);

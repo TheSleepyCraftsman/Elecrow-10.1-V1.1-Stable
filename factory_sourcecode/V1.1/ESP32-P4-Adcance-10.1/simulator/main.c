@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lcars_ha.h"
 #include "lcars_hal.h"
 #include "lcars_ui.h"
 #include "lvgl.h"
@@ -139,13 +140,21 @@ static int run_shots(const char *dir)
         if (save_bmp(path) != 0) { fprintf(stderr, "cannot write %s\n", path); return 1; }
         printf("wrote %s\n", path);
     }
-    /* Red alert, captured in its bright phase */
+    /* Every alert condition, captured in the banner's visible phase */
+    static const char *const modes[] = { "red_alert", "yellow_alert", "blue_alert", "gray_alert", "black_alert" };
     lcars_ui_show_tab(LCARS_TAB_OPS);
-    lcars_ui_set_red_alert(true);
-    pump(50);
-    snprintf(path, sizeof path, "%s/6_red_alert.bmp", dir);
-    save_bmp(path);
-    printf("wrote %s\n", path);
+    for (int i = 0; i < 5; i++) {
+        char opt[48];
+        snprintf(opt, sizeof opt, "\"option\":\"%s\"", modes[i]);
+        lcars_ha_service("input_select", "select_option", "input_select.lcards_alert_mode", opt);
+        pump(1100);     /* pick up the change and reach the bright phase */
+        while (lcars_ui_alert_banner_hidden()) pump(50);
+        snprintf(path, sizeof path, "%s/%d_%s.bmp", dir, 6 + i, modes[i]);
+        save_bmp(path);
+        printf("wrote %s\n", path);
+    }
+    lcars_ha_service("input_select", "select_option", "input_select.lcards_alert_mode", "\"option\":\"green_alert\"");
+    pump(1100);
 
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);
