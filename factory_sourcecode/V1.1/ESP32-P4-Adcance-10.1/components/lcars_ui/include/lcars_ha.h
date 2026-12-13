@@ -65,6 +65,7 @@ typedef enum {
     HK_K_ACE_TEMP,
 
     HK_Z2M_ONLINE,      /* "online/total" Zigbee devices (linkquality sensors) */
+    HK_NTC_A1, HK_NTC_A2, HK_NTC_B1, HK_NTC_B2, /* telemetry board NTCs, whole °F (-999 = none) */
     HK_COUNT
 } lcars_ha_key_t;
 

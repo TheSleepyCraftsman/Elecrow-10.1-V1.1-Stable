@@ -51,6 +51,9 @@ const char *const LCARS_HA_EXPR[HK_COUNT] = {
     [HK_WLED_ONLINE] = ONLINE(WLED_LIST),
     [HK_ESPH_ONLINE] = ONLINE(ESPH_LIST),
     [HK_Z2M_ONLINE] = ONLINE(ZB_LIST),
+#define NTC(b, n) "states('sensor.christmas_esphome_telemetry_" b "_ntc" n "_temperature')|float(-999)|round(0)|int"
+    [HK_NTC_A1] = NTC("a", "1"), [HK_NTC_A2] = NTC("a", "2"),
+    [HK_NTC_B1] = NTC("b", "1"), [HK_NTC_B2] = NTC("b", "2"),
     [HK_XMAS] = ST("input_boolean.christmas_lighting_on"),
     [HK_ZB_MAIN] = ST("switch.zigbee_main"),
     [HK_PORCH_A] = ST("light.zigbee_porch_light_a"),

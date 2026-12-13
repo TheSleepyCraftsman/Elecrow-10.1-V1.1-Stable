@@ -20,6 +20,7 @@ static const char *const SNAP[HK_COUNT] = {
     "available", "finished", "c14-drip-hood-vertical-50mm_plate_1(1)", "100", "32.0", "32.0", "32.0", "32.0",
     "0", "98", "398", "400", "off", "1", "PLA", "PETG", "PLA High Speed", "PLA", "77.0",
     "15/15",
+    "106", "96", "91", "80",
 };
 
 static char s_val[HK_COUNT][64];

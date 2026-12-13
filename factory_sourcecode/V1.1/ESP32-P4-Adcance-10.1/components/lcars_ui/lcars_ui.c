@@ -20,6 +20,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -661,6 +662,7 @@ static struct {
     lv_obj_t *mesh_name[MESH_N];
     lv_obj_t *mesh_detail;
     lv_obj_t *bridge_box, *bridge_lbl;
+    lv_obj_t *telem_lbl[2];
     int mesh_sel;
 
     /* holiday */
@@ -1082,6 +1084,9 @@ static void build_holiday(lv_obj_t *pnl)
     ui.sched = tog_pill(pnl, 306, 4, 304, 46, COL_TAN, SH_SQ, "AUTO SCHEDULE", F20, HK_SCHEDULE, HA_E_SCHEDULE);
     ui.sched_lbl = text_at(pnl, "", F16, COL_TAN, 306, 52);
     confirm_button(pnl, 616, 4, 224, 46, COL_RED, SH_R, "ALL DARK", F26, all_dark);
+    /* Christmas telemetry boards: two NTC temperatures + ingress voltage each */
+    ui.telem_lbl[0] = text_at(pnl, "TELEM A  --", F16, COL_TAN, 0, 52);
+    ui.telem_lbl[1] = text_at(pnl, "TELEM B  --", F16, COL_TAN, 616, 52);
 
     for (int i = 0; i < WLED_N; i++) {
         char t[40];
@@ -1112,6 +1117,18 @@ static void build_holiday(lv_obj_t *pnl)
 static void refresh_holiday(void)
 {
     char b[48], p[64];
+    for (int i = 0; i < 2; i++) {
+        int t1 = lcars_ha_int(i ? HK_NTC_B1 : HK_NTC_A1, -999), t2 = lcars_ha_int(i ? HK_NTC_B2 : HK_NTC_A2, -999);
+        char v[16], a1[8], a2[8], raw[24];
+        bool hv = lcars_ha_is_avail(i ? HK_TELEM_B_V : HK_TELEM_A_V) &&
+                  lcars_ha_value(i ? HK_TELEM_B_V : HK_TELEM_A_V, raw, sizeof raw);
+        if (hv) snprintf(v, sizeof v, "%.1fV", strtod(raw, NULL));
+        if (t1 > -999) snprintf(a1, sizeof a1, "%d\xC2\xB0", t1); else snprintf(a1, sizeof a1, "--");
+        if (t2 > -999) snprintf(a2, sizeof a2, "%d\xC2\xB0", t2); else snprintf(a2, sizeof a2, "--");
+        lv_label_set_text_fmt(ui.telem_lbl[i], "TELEM %c  %s / %sF  %s", 'A' + i, a1, a2, hv ? v : "--V");
+        int hot = t1 > t2 ? t1 : t2;
+        themed(ui.telem_lbl[i], hot >= 140 ? COL_RED : hot >= 120 ? COL_GOLD : COL_TAN, K_TEXT);
+    }
     ha_txt(HK_DUSK, b, sizeof b);
     lv_label_set_text_fmt(ui.sched_lbl, "DUSK %s  -  20:30", b);
     for (int i = 0; i < WLED_N; i++) {
