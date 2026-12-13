@@ -18,8 +18,20 @@ static LcarsComponent *s_self = nullptr;
 void lcars_ha_esphome_start(const std::string &entity, const std::string &attribute);  // lcars_ha_esphome.cpp
 
 /* ---- lcars_hal callbacks --------------------------------------------- */
-static int cb_battery_pct() { return -1; }  // STC8 component not ported yet: UI shows EXT
-static bool cb_charging() { return false; }
+static int cb_battery_pct() {
+#ifdef USE_LCARS_STC8
+  if (s_self != nullptr && s_self->battery() != nullptr)
+    return s_self->battery()->level();
+#endif
+  return -1;  // no battery component: UI shows EXT
+}
+static bool cb_charging() {
+#ifdef USE_LCARS_STC8
+  if (s_self != nullptr && s_self->battery() != nullptr)
+    return s_self->battery()->charging();
+#endif
+  return false;
+}
 static void cb_set_backlight(uint8_t pct) {
   if (s_self != nullptr)
     s_self->apply_backlight(pct);

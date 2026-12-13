@@ -20,8 +20,10 @@ CONF_FEED_ENTITY = "feed_entity"
 CONF_FEED_ATTRIBUTE = "feed_attribute"
 CONF_SLEEP_AFTER = "sleep_after"
 CONF_DEFAULT_BRIGHTNESS = "default_brightness"
+CONF_BATTERY = "battery"
 
 lcars_ns = cg.esphome_ns.namespace("lcars")
+stc8_ns = cg.esphome_ns.namespace("stc8")
 LcarsComponent = lcars_ns.class_("LcarsComponent", cg.Component)
 
 UI_DIR = os.path.normpath(
@@ -70,6 +72,7 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_FEED_ATTRIBUTE, default="payload"): cv.string,
         cv.Optional(CONF_SLEEP_AFTER, default="60s"): cv.positive_time_period_milliseconds,
         cv.Optional(CONF_DEFAULT_BRIGHTNESS, default=70): cv.int_range(min=1, max=100),
+        cv.Optional(CONF_BATTERY): cv.use_id(stc8_ns.class_("STC8Battery")),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -84,3 +87,7 @@ async def to_code(config):
     cg.add(var.set_feed(config[CONF_FEED_ENTITY], config[CONF_FEED_ATTRIBUTE]))
     cg.add(var.set_sleep_after(config[CONF_SLEEP_AFTER]))
     cg.add(var.set_default_brightness(config[CONF_DEFAULT_BRIGHTNESS]))
+    if CONF_BATTERY in config:
+        bat = await cg.get_variable(config[CONF_BATTERY])
+        cg.add(var.set_battery(bat))
+        cg.add_define("USE_LCARS_STC8")

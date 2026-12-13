@@ -20,7 +20,7 @@ external_components:
   - source:
       type: local
       path: components
-    components: [lcars]
+    components: [lcars, stc8]
 
 esp32:
   variant: esp32p4
@@ -174,7 +174,20 @@ lvgl:
   full_refresh: true
   bg_color: 0x000000
 
+# Battery co-processor (STC8H1K on the touch I2C bus)
+stc8:
+  id: battery
+  battery_level:
+    name: Battery
+  raw_level:
+    name: Battery (chip)
+  battery_voltage:
+    name: Battery voltage
+  charging:
+    name: Charging
+
 lcars:
   backlight: backlight
+  battery: battery
   sleep_after: 60s
   default_brightness: 70
