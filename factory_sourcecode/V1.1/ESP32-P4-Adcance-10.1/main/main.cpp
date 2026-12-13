@@ -106,6 +106,8 @@ void touch_detect_task(void *param)
             /* User clicked/touched screen: restore brightness if it was sleeping */
             if (s_enter_sleep_flag) {
                 s_enter_sleep_flag = false;
+                ESP_LOGI(TAG, "screen wake: input activity %lu ms ago, up %lld s",
+                         (unsigned long)inactive_ms, esp_timer_get_time() / 1000000);
                 bsp_display_brightness_set(s_prev_brightness);
             }
         }
@@ -115,6 +117,7 @@ void touch_detect_task(void *param)
                 wake_shield_raise();
                 bsp_display_unlock();
                 s_enter_sleep_flag = true;
+                ESP_LOGI(TAG, "screen sleep");
                 s_prev_brightness = bsp_display_brightness_get();
                 bsp_display_brightness_set(0);
             }
