@@ -88,6 +88,9 @@ wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   power_save_mode: NONE   # modem sleep made LCARS taps take seconds
+  # Scans return nothing through esp_hosted 2.12.12; ESPHome times out (~10 s)
+  # and then joins on its hidden-network retry. fast_connect was worse: its
+  # first attempt fires before the C6 link is ready and it didn't recover in 30 s.
 
 api:
   homeassistant_services: true

@@ -116,6 +116,7 @@ void lcars_ha_get_stat(lcars_ha_stat_t *out)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_stat;
+    snprintf(out->transport, sizeof out->transport, "WEBSOCKET");
     xSemaphoreGive(s_lock);
 }
 

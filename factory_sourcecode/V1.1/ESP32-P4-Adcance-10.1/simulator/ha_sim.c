@@ -52,6 +52,7 @@ void lcars_ha_get_stat(lcars_ha_stat_t *out)
 {
     s_stat.polls_ok++;
     *out = s_stat;
+    snprintf(out->transport, sizeof out->transport, "SIMULATOR");
 }
 
 /* key whose expression mentions `entity` as states('<entity>') */

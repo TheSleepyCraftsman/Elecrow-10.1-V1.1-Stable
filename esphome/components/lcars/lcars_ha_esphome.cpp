@@ -150,6 +150,7 @@ extern "C" void lcars_ha_service(const char *domain, const char *service, const 
 
 extern "C" void lcars_ha_get_stat(lcars_ha_stat_t *out) {
   memset(out, 0, sizeof *out);
+  snprintf(out->transport, sizeof out->transport, "ESPHOME API");
   auto *w = wifi::global_wifi_component;
   bool wifi_up = w != nullptr && w->is_connected();
   bool api_up = api::global_api_server != nullptr && api::global_api_server->is_connected();

@@ -121,12 +121,13 @@ typedef enum {
 
 typedef struct {
     lcars_ha_link_t link;
+    char transport[16];       /* shown on SYSTEM, e.g. "WEBSOCKET" */
     int rssi;                 /* dBm, 0 = unknown */
     char ip[16];
     char ssid[33];
-    uint32_t polls_ok, polls_err, calls_ok, calls_err;
-    uint32_t last_ms;         /* duration of the last poll */
-    int http_status;          /* last HTTP status, 0 = transport error */
+    uint32_t polls_ok, polls_err, calls_ok, calls_err; /* updates received / bad, commands sent / failed */
+    uint32_t last_ms;         /* transport-specific; unused by the UI */
+    int http_status;          /* transport-specific; unused by the UI */
 } lcars_ha_stat_t;
 
 /* ---- Transport API (all non-blocking, safe from the LVGL task) ------- */

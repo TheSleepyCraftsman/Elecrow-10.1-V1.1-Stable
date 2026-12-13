@@ -1426,11 +1426,12 @@ static void refresh_system_link(const lcars_ha_stat_t *st)
     themed(ui.link_big, st->link == HA_LINK_OK ? COL_GREEN : st->link == HA_LINK_CONNECTING ? COL_GOLD : COL_RED, K_TEXT);
     lv_label_set_text_fmt(ui.link_info,
                           "NETWORK  %s\nADDRESS  %s     SIGNAL  %d DBM\n"
-                          "POLLS  %u OK  /  %u FAILED     LAST %u MS\n"
-                          "COMMANDS  %u OK  /  %u FAILED\nHTTP  %d",
+                          "UPDATES  %u OK  /  %u BAD\n"
+                          "COMMANDS  %u SENT  /  %u FAILED\nLINK  %s",
                           st->ssid[0] ? st->ssid : "--", st->ip[0] ? st->ip : "--", st->rssi,
-                          (unsigned)st->polls_ok, (unsigned)st->polls_err, (unsigned)st->last_ms,
-                          (unsigned)st->calls_ok, (unsigned)st->calls_err, st->http_status);
+                          (unsigned)st->polls_ok, (unsigned)st->polls_err,
+                          (unsigned)st->calls_ok, (unsigned)st->calls_err,
+                          st->transport[0] ? st->transport : "--");
 }
 
 /* ------------------------------------------------------------------ */
