@@ -46,8 +46,8 @@
 
 static const char *TAG = "lcars_ha";
 
-#define WS_PING_MS         20000
-#define WS_DEAD_MS         50000   /* nothing received for this long: reconnect */
+#define WS_PING_MS         10000
+#define WS_DEAD_MS         30000   /* nothing received for this long: reconnect */
 #define SUB_ID             1
 #define VAL_LEN            64
 #define RESP_MAX           (12 * 1024)
@@ -184,11 +184,10 @@ static esp_err_t wifi_start(void)
     }
     ESP_LOGI(TAG, "Joining Wi-Fi \"%s\"", s_stat.ssid);
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "wifi_start");
-    /* Keep modem sleep ON (the default): WIFI_PS_NONE keeps the C6 radio
-     * fully awake and on this unit that extra load brings back display
-     * flicker. Waking on every beacon (listen_interval 1, ~100 ms) keeps
-     * reply latency low while still sleeping between beacons. */
-    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    /* Radio always awake: with modem sleep the C6 held incoming frames for
+     * seconds (button replies 4-16 s late, link going silent). The flicker
+     * once blamed on this came from LVGL direct mode, now full refresh. */
+    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
     if (ps != ESP_OK) ESP_LOGW(TAG, "esp_wifi_set_ps: %s", esp_err_to_name(ps));
     return ESP_OK;
 }

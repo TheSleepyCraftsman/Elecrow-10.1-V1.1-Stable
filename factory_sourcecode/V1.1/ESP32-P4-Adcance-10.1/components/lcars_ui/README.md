@@ -34,14 +34,18 @@ controls, and the made-up mesh devices.
 ## Home Assistant link
 
 * `lcars_ha_model.c` lists every value as one Jinja expression. The device
-  renders all of them with a single `POST /api/template` every 2 s.
-* Controls call `POST /api/services/<domain>/<service>`; the tap shows at once
-  and the next poll (0.4 s later) confirms it.
+  opens the HA WebSocket API (`/api/websocket`) and subscribes once with
+  `render_template`; HA pushes the whole set again whenever any of the
+  entities changes, so updates land within a second.
+* Controls send `call_service` over the same socket (about 60-80 ms round
+  trip). The tap shows at once and the pushed state confirms it.
+* The link pings every 10 s and reconnects if nothing arrives for 30 s.
 * Wi-Fi runs on the ESP32-C6 through esp_hosted. With an empty SSID the
-  network the C6 remembers is used.
+  network the C6 remembers is used. Modem sleep is off: with it on the C6
+  held incoming frames for seconds.
 * Credentials: copy `port/lcars_secrets.example.h` to `port/lcars_secrets.h`
   (git-ignored) and set `LCARS_HA_TOKEN` (HA profile -> Security ->
-  Long-lived access tokens). SYSTEM shows the link state and HTTP status.
+  Long-lived access tokens). SYSTEM shows the link state.
 * Red Alert follows `input_select.lcards_alert_mode`, so the panel and the
   LCARdS dashboard share one alert condition.
 
