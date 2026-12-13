@@ -1,19 +1,26 @@
 /*
- * LCARS console simulator - LVGL 8.4 + SDL2, 1024x600.
+ * LCARS console simulator - LVGL 8.4, 1024x600. Native Win32 window on
+ * Windows (no extra libraries), SDL2 elsewhere.
  *
  * Compiles the very same ../components/lcars_ui/lcars_ui.c as the firmware.
  *
  *   lcars_sim                 open a window (mouse = touch)
  *   lcars_sim --zoom 1.5      scale the window (pixels stay 1024x600)
  *   lcars_sim --shots DIR     headless: render every tab (+ Red Alert) to
- *                             DIR/<tab>.bmp and exit (no window, no SDL video)
+ *                             DIR/<tab>.bmp and exit (no window)
  *
  * Keys: 1-5 switch tab, A toggle Red Alert, P save screenshot, Esc quit.
  * Backlight slider dims the window just like the real panel.
  */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
+#endif
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,7 +126,7 @@ static void click(int x, int y)
 
 static int run_shots(const char *dir)
 {
-    static const char *const names[] = { "1_ops", "2_mesh", "3_holiday", "4_sensors", "5_system" };
+    static const char *const names[] = { "1_ops", "2_mesh", "3_holiday", "4_replicator", "5_system" };
     char path[512];
     hal_sim_fix_time(2026, 12, 12, 21, 47, 9, 345);
     lvgl_init();
@@ -127,8 +134,6 @@ static int run_shots(const char *dir)
     pump(200);
     for (int i = 0; i < LCARS_TAB_COUNT; i++) {
         lcars_ui_show_tab((lcars_tab_t)i);
-        if (i == LCARS_TAB_MESH) click(176 + 450 + 22 + 60, 132 + 26 + 7 * 32 + 12);  /* select GARAGE TILT */
-        if (i == LCARS_TAB_SYSTEM) { click(742, 210); click(670, 280); click(742, 280); } /* D-pad U, L, OK */
         pump(100);
         snprintf(path, sizeof path, "%s/%s.bmp", dir, names[i]);
         if (save_bmp(path) != 0) { fprintf(stderr, "cannot write %s\n", path); return 1; }
@@ -149,15 +154,143 @@ static int run_shots(const char *dir)
     return 0;
 }
 
-/* ---------------- Interactive SDL window ---------------- */
+/* ---------------- Interactive window ---------------- */
+static int parse_args(int argc, char **argv, float *zoom)
+{
+    *zoom = 1.0f;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--shots") && i + 1 < argc) return run_shots(argv[i + 1]) == 0 ? 0 : 1;
+        if (!strcmp(argv[i], "--zoom") && i + 1 < argc) *zoom = (float)atof(argv[++i]);
+    }
+    if (*zoom < 0.25f) *zoom = 1.0f;
+    return -1; /* no headless mode: open a window */
+}
+
+static int s_shot;
+static void key_down(int k)   /* k: '1'..'5', 'A', 'P' */
+{
+    if (k >= '1' && k <= '5') lcars_ui_show_tab((lcars_tab_t)(k - '1'));
+    else if (k == 'A') lcars_ui_set_red_alert(!lcars_ui_get_red_alert());
+    else if (k == 'P') {
+        char p[64];
+        snprintf(p, sizeof p, "lcars_shot_%02d.bmp", s_shot++);
+        if (save_bmp(p) == 0) printf("saved %s\n", p);
+    }
+}
+
+#ifdef _WIN32
+static uint32_t s_bgra[HOR * VER];
+static float s_zoom = 1.0f;
+static bool s_run = true;
+
+static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_MOUSEMOVE:
+        s_mouse_x = (int)((short)LOWORD(l) / s_zoom); s_mouse_y = (int)((short)HIWORD(l) / s_zoom);
+        return 0;
+    case WM_LBUTTONDOWN:
+        SetCapture(h); s_mouse_down = true;
+        s_mouse_x = (int)((short)LOWORD(l) / s_zoom); s_mouse_y = (int)((short)HIWORD(l) / s_zoom);
+        return 0;
+    case WM_LBUTTONUP:
+        ReleaseCapture(); s_mouse_down = false;
+        return 0;
+    case WM_KEYDOWN:
+        if (w == VK_ESCAPE) DestroyWindow(h);
+        else key_down((int)w);
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        BITMAPINFO bi = { 0 };
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = HOR;
+        bi.bmiHeader.biHeight = -VER; /* top-down */
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        SetStretchBltMode(dc, HALFTONE);
+        StretchDIBits(dc, 0, 0, (int)(HOR * s_zoom), (int)(VER * s_zoom), 0, 0, HOR, VER, s_bgra, &bi,
+                      DIB_RGB_COLORS, SRCCOPY);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_DESTROY:
+        s_run = false;
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+/* RGB565 mirror -> BGRA, dimmed like the real backlight */
+static void convert(uint8_t bl)
+{
+    for (int i = 0; i < HOR * VER; i++) {
+        uint16_t c = s_fb[i];
+        uint32_t r = ((c >> 11) & 0x1F) * 255 / 31 * bl / 255;
+        uint32_t g = ((c >> 5) & 0x3F) * 255 / 63 * bl / 255;
+        uint32_t b = (c & 0x1F) * 255 / 31 * bl / 255;
+        s_bgra[i] = (r << 16) | (g << 8) | b;
+    }
+}
+
 int main(int argc, char **argv)
 {
-    float zoom = 1.0f;
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--shots") && i + 1 < argc) return run_shots(argv[i + 1]);
-        if (!strcmp(argv[i], "--zoom") && i + 1 < argc) zoom = (float)atof(argv[++i]);
+    int rc = parse_args(argc, argv, &s_zoom);
+    if (rc >= 0) return rc;
+
+    HINSTANCE inst = GetModuleHandleA(NULL);
+    WNDCLASSA wc = { 0 };
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.lpszClassName = "lcars_sim";
+    RegisterClassA(&wc);
+    RECT r = { 0, 0, (LONG)(HOR * s_zoom), (LONG)(VER * s_zoom) };
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    AdjustWindowRect(&r, style, FALSE);
+    HWND win = CreateWindowA("lcars_sim", "LCARS Console Simulator (claude-lcars) - 1024x600", style,
+                             CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst,
+                             NULL);
+    ShowWindow(win, SW_SHOW);
+
+    lvgl_init();
+    lcars_ui_create(lv_scr_act());
+
+    DWORD last = GetTickCount();
+    uint8_t last_bl = 0;
+    while (s_run) {
+        MSG msg;
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) s_run = false;
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+        if (!s_run) break;
+        DWORD now = GetTickCount();
+        lv_tick_inc(now - last);
+        last = now;
+        lv_timer_handler();
+
+        uint8_t bl = (uint8_t)(40 + lcars_hal_get_backlight() * 215 / 100);
+        if (s_dirty || bl != last_bl) {
+            convert(bl);
+            s_dirty = false;
+            last_bl = bl;
+            InvalidateRect(win, NULL, FALSE);
+        }
+        Sleep(5);
     }
-    if (zoom < 0.25f) zoom = 1.0f;
+    return 0;
+}
+#else
+int main(int argc, char **argv)
+{
+    float zoom;
+    int rc = parse_args(argc, argv, &zoom);
+    if (rc >= 0) return rc;
 
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
@@ -175,7 +308,6 @@ int main(int argc, char **argv)
     lcars_ui_create(lv_scr_act());
 
     uint32_t last = SDL_GetTicks();
-    int shot = 0;
     bool run = true;
     while (run) {
         SDL_Event ev;
@@ -192,13 +324,9 @@ int main(int argc, char **argv)
             case SDL_KEYDOWN: {
                 SDL_Keycode k = ev.key.keysym.sym;
                 if (k == SDLK_ESCAPE) run = false;
-                else if (k >= SDLK_1 && k <= SDLK_5) lcars_ui_show_tab((lcars_tab_t)(k - SDLK_1));
-                else if (k == SDLK_a) lcars_ui_set_red_alert(!lcars_ui_get_red_alert());
-                else if (k == SDLK_p) {
-                    char p[64];
-                    snprintf(p, sizeof p, "lcars_shot_%02d.bmp", shot++);
-                    if (save_bmp(p) == 0) printf("saved %s\n", p);
-                }
+                else if (k >= SDLK_1 && k <= SDLK_5) key_down('1' + (k - SDLK_1));
+                else if (k == SDLK_a) key_down('A');
+                else if (k == SDLK_p) key_down('P');
                 break;
             }
             default: break;
@@ -226,3 +354,4 @@ int main(int argc, char **argv)
     SDL_Quit();
     return 0;
 }
+#endif

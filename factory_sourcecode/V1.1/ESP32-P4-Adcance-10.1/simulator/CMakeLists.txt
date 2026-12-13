@@ -42,12 +42,14 @@ if(MSVC)
   target_compile_options(lvgl PRIVATE /w)
 endif()
 
-# ---------------- SDL2 ----------------
-find_package(SDL2 CONFIG QUIET)
-if(NOT SDL2_FOUND)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
-  add_library(SDL2::SDL2 ALIAS PkgConfig::SDL2)
+# ---------------- SDL2 (not on Windows: native Win32 window there) ----------------
+if(NOT WIN32)
+  find_package(SDL2 CONFIG QUIET)
+  if(NOT SDL2_FOUND)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+    add_library(SDL2::SDL2 ALIAS PkgConfig::SDL2)
+  endif()
 endif()
 
 # ---------------- simulator ----------------
@@ -60,19 +62,14 @@ add_executable(lcars_sim
   ${UI_DIR}/lcars_ha_model.c
   ${UI_FONTS})
 target_include_directories(lcars_sim PRIVATE ${UI_DIR}/include)
-target_link_libraries(lcars_sim PRIVATE lvgl SDL2::SDL2)
+if(WIN32)
+  target_link_libraries(lcars_sim PRIVATE lvgl gdi32 user32)
+else()
+  target_link_libraries(lcars_sim PRIVATE lvgl SDL2::SDL2)
+endif()
 if(NOT MSVC)
   target_link_libraries(lcars_sim PRIVATE m)
   target_compile_options(lcars_sim PRIVATE -Wall -Wextra -Wno-unused-parameter)
 else()
   target_compile_definitions(lcars_sim PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-endif()
-
-# Put SDL2.dll next to the exe on Windows so it runs from Explorer.
-if(WIN32)
-  get_target_property(_sdl_type SDL2::SDL2 TYPE)
-  if(_sdl_type STREQUAL "SHARED_LIBRARY")
-    add_custom_command(TARGET lcars_sim POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:lcars_sim>)
-  endif()
 endif()

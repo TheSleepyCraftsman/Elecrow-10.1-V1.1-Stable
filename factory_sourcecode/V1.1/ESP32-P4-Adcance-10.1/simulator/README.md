@@ -1,29 +1,28 @@
 # LCARS console simulator (Windows / Linux / macOS)
 
 Runs the exact firmware UI source (`../components/lcars_ui/lcars_ui.c`
-plus its fonts) on LVGL 8.4.0 + SDL2 in a 1024×600 window. The mouse acts
-as touch.
+plus its fonts and `lcars_ha_model.c`) on LVGL 8.4.0 in a 1024×600 window:
+a plain Win32 window on Windows, SDL2 on Linux / macOS. The mouse acts as
+touch. `ha_sim.c` stands in for Home Assistant with a fixed snapshot and
+applies service calls locally.
 
 ## Windows
 
-Prerequisites: Visual Studio 2022 or Build Tools with *Desktop development
+Prerequisites: Visual Studio 2022+ or Build Tools with *Desktop development
 with C++* (includes CMake), and Git.
 
 ```powershell
-cd C:\ESPProjects\Elecrow-10.1-V1.1-Stable\factory_sourcecode\V1.1\ESP32-P4-Adcance-10.1
+cd <repo>\factory_sourcecode\V1.1\ESP32-P4-Adcance-10.1
 powershell -ExecutionPolicy Bypass -File simulator\build_windows.ps1 -Run
 ```
 
-The script downloads the official SDL2 2.30.10 VC package into
-`simulator\_deps` on first run, builds `simulator\build\Release\lcars_sim.exe`
-and copies `SDL2.dll` next to it.
+This builds `simulator\build\Release\lcars_sim.exe`; no SDL or other
+download is needed. A quicker Ninja build from a *Developer PowerShell*:
 
-MSYS2 alternative (UCRT64 shell):
-
-```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,SDL2}
-cmake -S simulator -B simulator/build -G Ninja && cmake --build simulator/build
-simulator/build/lcars_sim.exe
+```powershell
+cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -S simulator -B simulator\build
+cmake --build simulator\build
+simulator\build\lcars_sim.exe
 ```
 
 ## Linux / macOS
