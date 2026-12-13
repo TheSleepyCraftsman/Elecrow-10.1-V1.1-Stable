@@ -85,7 +85,9 @@ LV_FONT_DECLARE(lcars_font_56)
 #define COL_RED     0xDD4444
 #define COL_GREEN   0x66CC99
 #define COL_WHITE   0xFFF2DD
-#define COL_TRACK   0x2A221C   /* gauge / bar tracks */
+#define COL_TRACK   0x2A3142   /* gauge / bar tracks: slate, not brown */
+#define COL_PANEL   0x0C101B   /* navy fill inside bays, lifts contrast */
+#define COL_MUTED   0x2A3142   /* inactive halves blend toward this */
 #define COL_PRESS   0xFFFFFF
 
 /* Geometry */
@@ -166,11 +168,13 @@ static void themed_reapply_all(void)
     for (int i = 0; i < s_nthemed; i++) themed_apply(&s_themed[i]);
 }
 
+/* Inactive version of a colour: 30% of it over muted slate, so OFF halves
+ * and dim rings read as quiet but clean instead of muddy brown. */
 static uint32_t dim(uint32_t c)
 {
-    uint32_t r = ((c >> 16) & 0xFF) * 35 / 100;
-    uint32_t g = ((c >> 8) & 0xFF) * 35 / 100;
-    uint32_t b = (c & 0xFF) * 35 / 100;
+    uint32_t r = (((c >> 16) & 0xFF) * 30 + ((COL_MUTED >> 16) & 0xFF) * 70) / 100;
+    uint32_t g = (((c >> 8) & 0xFF) * 30 + ((COL_MUTED >> 8) & 0xFF) * 70) / 100;
+    uint32_t b = ((c & 0xFF) * 30 + (COL_MUTED & 0xFF) * 70) / 100;
     return (r << 16) | (g << 8) | b;
 }
 
@@ -305,6 +309,11 @@ static lv_obj_t *button_label(lv_obj_t *btn)
 static lv_obj_t *bay(lv_obj_t *p, int x, int y, int w, int h, uint32_t col, const char *title)
 {
     const int t = 8, stub = 34;
+    /* navy panel behind the content (not themed: stays navy in Red Alert) */
+    lv_obj_t *fill = plain(p, x + t + 4, y + 4, w - 2 * t - 8, h - 8);
+    lv_obj_set_style_bg_color(fill, lv_color_hex(COL_PANEL), 0);
+    lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(fill, 6, 0);
     box(p, x, y, t, h, col, 0);
     box(p, x, y, stub, t, col, t / 2);
     box(p, x, y + h - t, stub, t, col, t / 2);
