@@ -1,10 +1,26 @@
 # ESPHome experiment. Step 1: panel, touch, backlight (verified, no flicker).
 # Step 2: Wi-Fi through the ESP32-C6 (esp_hosted over SDIO) and the native API.
+# Step 3: the LCARS console as an external component (components/lcars).
+#   Needs the HA template sensor in ha/lcars_panel_feed.yaml, and "Allow the
+#   device to perform Home Assistant actions" ticked in the ESPHome options.
 # Elecrow CrowPanel Advance 10.1" (ESP32-P4, EK79007 1024x600 MIPI-DSI, GT911).
 
 esphome:
   name: lcars-p4
   friendly_name: LCARS P4
+  # LCARS creates these LVGL widgets in C, so ESPHome can't see them in YAML.
+  build_flags:
+    - -DLV_USE_ARC=1
+    - -DLV_USE_BAR=1
+    - -DLV_USE_CHART=1
+    - -DLV_USE_SLIDER=1
+    - -DLV_USE_LABEL=1
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [lcars]
 
 esp32:
   variant: esp32p4
@@ -74,6 +90,8 @@ wifi:
   power_save_mode: NONE   # modem sleep made LCARS taps take seconds
 
 api:
+  homeassistant_services: true
+  homeassistant_states: true
   encryption:
     key: !secret api_key
 
@@ -84,11 +102,7 @@ ota:
 time:
   - platform: homeassistant
     id: ha_time
-
-text_sensor:
-  - platform: wifi_info
-    ip_address:
-      id: ip_addr
+    timezone: America/New_York
 
 esp_ldo:
   - channel: 3          # LDO_VO3 -> VDD_MIPI_DPHY
@@ -159,87 +173,8 @@ lvgl:
   buffer_size: 100%
   full_refresh: true
   bg_color: 0x000000
-  pages:
-    - id: test_page
-      bg_color: 0x000000
-      widgets:
-        - obj:
-            x: 0
-            y: 0
-            width: 260
-            height: 96
-            radius: 0
-            bg_color: 0xFF9900
-            border_width: 0
-        - obj:
-            x: 0
-            y: 104
-            width: 160
-            height: 496
-            radius: 0
-            bg_color: 0xCC99CC
-            border_width: 0
-        - label:
-            x: 280
-            y: 20
-            text: "ESPHOME // PANEL TEST"
-            text_color: 0xFF9900
-            text_font: montserrat_40
-        - obj:
-            x: 200
-            y: 140
-            width: 260
-            height: 120
-            bg_color: 0x66CCFF
-            border_width: 0
-        - obj:
-            x: 480
-            y: 140
-            width: 260
-            height: 120
-            bg_color: 0x44CC88
-            border_width: 0
-        - obj:
-            x: 760
-            y: 140
-            width: 240
-            height: 120
-            bg_color: 0xFF4444
-            border_width: 0
-        - button:
-            id: tap_btn
-            x: 200
-            y: 300
-            width: 400
-            height: 100
-            bg_color: 0xFFBB44
-            widgets:
-              - label:
-                  id: tap_lbl
-                  align: CENTER
-                  text: "TAP TEST"
-                  text_color: 0x000000
-                  text_font: montserrat_28
-            on_press:
-              - lvgl.label.update:
-                  id: tap_lbl
-                  text: !lambda |-
-                    static int n = 0;
-                    return std::string("TAPS ") + std::to_string(++n);
-        - label:
-            id: up_lbl
-            x: 200
-            y: 440
-            text: "UP 0 S"
-            text_color: 0xDDAA77
-            text_font: montserrat_28
 
-interval:
-  - interval: 1s
-    then:
-      - lvgl.label.update:
-          id: up_lbl
-          text: !lambda |-
-            std::string net = id(ip_addr).has_state() ? id(ip_addr).state : std::string("NO WIFI");
-            std::string ha = api_is_connected() ? "HA LINKED" : "HA --";
-            return std::string("UP ") + std::to_string(millis() / 1000) + " S   " + net + "   " + ha;
+lcars:
+  backlight: backlight
+  sleep_after: 60s
+  default_brightness: 70

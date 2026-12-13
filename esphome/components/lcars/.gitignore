@@ -1,0 +1,10 @@
+# Mirrored from components/lcars_ui by __init__.py
+lcars_ui.c
+lcars_ha_model.c
+lcars_hal_esp.c
+lcars_ui.h
+lcars_ha.h
+lcars_hal.h
+lcars_hal_esp.h
+lcars_font_*.c
+__pycache__/

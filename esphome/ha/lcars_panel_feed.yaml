@@ -1,0 +1,105 @@
+# Home Assistant side of the ESPHome LCARS panel.
+#
+# One template sensor renders every value the console shows into a single
+# attribute ("payload"), separated by U+241E. The panel subscribes to that
+# attribute over the ESPHome API, so it needs no HA token.
+#
+# Generated from components/lcars_ui/lcars_ha_model.c with:
+#   lcars_sim --ha-template lcars_feed.j2
+# Regenerate it whenever lcars_ha_model.c changes (keys are positional).
+#
+# Add under `template:` in configuration.yaml (or a packages file), then
+# reload Template entities. The newline between values is trimmed by the panel.
+template:
+  - sensor:
+      - name: LCARS panel feed
+        unique_id: lcars_panel_feed
+        state: "ok"
+        attributes:
+          payload: >-
+          {{ states('input_select.lcards_alert_mode') }}␞
+          {{ states('binary_sensor.zigbee_moisture_sensor_water_leak') }}␞
+          {{ states('binary_sensor.zigbee2mqtt_bridge_connection_state') }}␞
+          {% set L=['binary_sensor.christmas_esphome_telemetry_a_ch1_cn2_fuse_blown','binary_sensor.christmas_esphome_telemetry_a_ch2_cn3_fuse_blown','binary_sensor.christmas_esphome_telemetry_a_ch3_cn4_fuse_blown','binary_sensor.christmas_esphome_telemetry_a_ch4_cn5_fuse_blown','binary_sensor.christmas_esphome_telemetry_b_ch1_cn2_fuse_blown','binary_sensor.christmas_esphome_telemetry_b_ch2_cn3_fuse_blown','binary_sensor.christmas_esphome_telemetry_b_ch3_cn4_fuse_blown','binary_sensor.christmas_esphome_telemetry_b_ch4_cn5_fuse_blown'] %}{{ L|select('is_state','on')|list|count }}/{{ L|reject('is_state',['unavailable','unknown'])|list|count }}␞
+          {{ states('weather.forecast_home') }}␞
+          {{ state_attr('weather.forecast_home','temperature') }}␞
+          {{ state_attr('weather.forecast_home','humidity') }}␞
+          {{ state_attr('weather.forecast_home','temperature_unit') }}␞
+          {{ states('person.andrew_read') }}␞
+          {{ ['sensor.zigbee_main_power','sensor.zigbee_outlet_b_power','sensor.zigbee_outlet_c_power','sensor.zigbee_outlet_d_power','sensor.zigbee_garage_outlet_power']|map('states')|map('float',0)|sum|round(0)|int }}␞
+          {% set L=['light.christmas_wled_garage_a','light.christmas_wled_garage_b','light.christmas_wled_overhead_main','light.christmas_wled_megatree_main','light.christmas_wled_strawberry_main','light.makerspace_vegas_main'] %}{{ L|reject('is_state',['unavailable','unknown'])|list|count }}/{{ L|count }}␞
+          {% set L=['switch.christmas_esphome_relays_main','switch.christmas_esphome_treerelays_main','switch.christmas_esphome_remote_a_relay_1','switch.christmas_esphome_remote_c_relay_1','switch.esphome_web_a86ae8_relay_1'] %}{{ L|reject('is_state',['unavailable','unknown'])|list|count }}/{{ L|count }}␞
+          {{ states('input_boolean.christmas_lighting_on') }}␞
+          {{ states('switch.zigbee_main') }}␞
+          {{ states('light.zigbee_porch_light_a') }}␞
+          {{ states('light.zigbee_porch_light_b') }}␞
+          {{ states('light.zigbee_garage_light_a') }}␞
+          {{ states('light.zigbee_garage_light_b') }}␞
+          {{ states('switch.zigbee_garage_outlet') }}␞
+          {{ states('switch.zigbee2mqtt_bridge_permit_join') }}␞
+          {{ states('sensor.0xa4c138199391ffff_linkquality') }}␞
+          {{ states('sensor.0x54ef44100154c3cc_linkquality') }}␞
+          {{ states('sensor.makerspace_linkquality') }}␞
+          {{ states('sensor.0x4ce175b49cef0000_linkquality') }}␞
+          {{ states('sensor.0x4ce175b47e5f0000_linkquality') }}␞
+          {{ states('sensor.0x4ce175535bb30000_linkquality') }}␞
+          {{ states('sensor.0x4ce175b499050000_linkquality') }}␞
+          {{ states('sensor.zigbee_porch_light_a_linkquality') }}␞
+          {{ states('sensor.0xc890a81e9fde0000_linkquality') }}␞
+          {{ states('sensor.0x1c784ba10dfa0000_linkquality') }}␞
+          {{ states('sensor.0x1c784ba12dde0000_linkquality') }}␞
+          {{ states('sensor.quad_button_linkquality') }}␞
+          {{ states('sensor.moisture_sensor_linkquality') }}␞
+          {{ states('sensor.esphome_telemetry_a_linkquality') }}␞
+          {{ states('sensor.0x7c0c5ffffecbeef8_linkquality') }}␞
+          {{ states('automation.schedule_christmas_lights_dusk_to_8_30_pm') }}␞
+          {{ as_timestamp(states('sensor.sun_next_dusk'),0)|timestamp_custom('%H:%M') }}␞
+          {{ states('light.christmas_wled_garage_a') }}␞
+          {{ state_attr('light.christmas_wled_garage_a','brightness')|int(0) }}␞
+          {{ states('select.christmas_wled_garage_a_preset') }}␞
+          {{ states('light.christmas_wled_garage_b') }}␞
+          {{ state_attr('light.christmas_wled_garage_b','brightness')|int(0) }}␞
+          {{ states('select.christmas_wled_garage_b_preset') }}␞
+          {{ states('light.christmas_wled_overhead_main') }}␞
+          {{ state_attr('light.christmas_wled_overhead_main','brightness')|int(0) }}␞
+          {{ states('select.christmas_wled_overhead_preset') }}␞
+          {{ states('light.christmas_wled_megatree_main') }}␞
+          {{ state_attr('light.christmas_wled_megatree_main','brightness')|int(0) }}␞
+          {{ states('select.christmas_wled_megatree_preset') }}␞
+          {{ states('light.christmas_wled_strawberry_main') }}␞
+          {{ state_attr('light.christmas_wled_strawberry_main','brightness')|int(0) }}␞
+          {{ states('select.christmas_wled_strawberry_preset') }}␞
+          {{ states('light.makerspace_vegas_main') }}␞
+          {{ state_attr('light.makerspace_vegas_main','brightness')|int(0) }}␞
+          {{ states('select.makerspace_vegas_preset') }}␞
+          {{ states('switch.christmas_esphome_relays_main') }}␞
+          {{ states('switch.christmas_esphome_treerelays_main') }}␞
+          {{ states('switch.christmas_esphome_remote_a_relay_1') }}␞
+          {{ states('switch.christmas_esphome_remote_c_relay_1') }}␞
+          {{ states('switch.esphome_web_a86ae8_relay_1') }}␞
+          {{ states('sensor.christmas_esphome_telemetry_a_ingress_voltage') }}␞
+          {{ states('sensor.christmas_esphome_telemetry_b_ingress_voltage') }}␞
+          {{ states('sensor.anycubic_kobra_s1_current_status') }}␞
+          {{ states('sensor.anycubic_kobra_s1_job_state') }}␞
+          {{ states('sensor.anycubic_kobra_s1_job_name') }}␞
+          {{ states('sensor.anycubic_kobra_s1_job_progress') }}␞
+          {{ states('sensor.anycubic_kobra_s1_nozzle_temperature') }}␞
+          {{ states('sensor.anycubic_kobra_s1_target_nozzle_temperature') }}␞
+          {{ states('sensor.anycubic_kobra_s1_hotbed_temperature') }}␞
+          {{ states('sensor.anycubic_kobra_s1_target_hotbed_temperature') }}␞
+          {{ states('sensor.anycubic_kobra_s1_job_time_remaining') }}␞
+          {{ states('sensor.anycubic_kobra_s1_job_time_elapsed') }}␞
+          {{ states('sensor.anycubic_kobra_s1_job_current_layer') }}␞
+          {{ states('sensor.anycubic_kobra_s1_job_total_layers') }}␞
+          {{ states('switch.makerspace_l1') }}␞
+          {{ states('sensor.anycubic_kobra_s1_ace_pro_ace_loaded_slot') }}␞
+          {{ states('sensor.anycubic_kobra_s1_ace_pro_ace_slot_1') }}␞
+          {{ states('sensor.anycubic_kobra_s1_ace_pro_ace_slot_2') }}␞
+          {{ states('sensor.anycubic_kobra_s1_ace_pro_ace_slot_3') }}␞
+          {{ states('sensor.anycubic_kobra_s1_ace_pro_ace_slot_4') }}␞
+          {{ states('sensor.anycubic_kobra_s1_ace_pro_ace_current_temperature') }}␞
+          {% set L=['sensor.0xa4c138199391ffff_linkquality','sensor.0x54ef44100154c3cc_linkquality','sensor.makerspace_linkquality','sensor.0x4ce175b49cef0000_linkquality','sensor.0x4ce175b47e5f0000_linkquality','sensor.0x4ce175535bb30000_linkquality','sensor.0x4ce175b499050000_linkquality','sensor.zigbee_porch_light_a_linkquality','sensor.0xc890a81e9fde0000_linkquality','sensor.0x1c784ba10dfa0000_linkquality','sensor.0x1c784ba12dde0000_linkquality','sensor.quad_button_linkquality','sensor.moisture_sensor_linkquality','sensor.esphome_telemetry_a_linkquality','sensor.0x7c0c5ffffecbeef8_linkquality'] %}{{ L|reject('is_state',['unavailable','unknown'])|list|count }}/{{ L|count }}␞
+          {{ states('sensor.christmas_esphome_telemetry_a_ntc1_temperature')|float(-999)|round(0)|int }}␞
+          {{ states('sensor.christmas_esphome_telemetry_a_ntc2_temperature')|float(-999)|round(0)|int }}␞
+          {{ states('sensor.christmas_esphome_telemetry_b_ntc1_temperature')|float(-999)|round(0)|int }}␞
+          {{ states('sensor.christmas_esphome_telemetry_b_ntc2_temperature')|float(-999)|round(0)|int }}

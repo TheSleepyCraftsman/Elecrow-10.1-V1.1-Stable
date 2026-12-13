@@ -164,10 +164,30 @@ static int run_shots(const char *dir)
 }
 
 /* ---------------- Interactive window ---------------- */
+/* Write the Home Assistant template the ESPHome build subscribes to: every
+ * LCARS_HA_EXPR joined with U+241E (a printable "record separator" glyph,
+ * so it survives YAML and HA attribute storage). The ESPHome port splits on
+ * it. Same wrapping as the WebSocket transport's render_template. */
+static int write_ha_template(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return 1;
+    for (int k = 0; k < HK_COUNT; k++) {
+        const char *e = LCARS_HA_EXPR[k] ? LCARS_HA_EXPR[k] : "''";
+        if (strstr(e, "{%")) fputs(e, f);
+        else fprintf(f, "{{ %s }}", e);
+        if (k != HK_COUNT - 1) fputs("\xE2\x90\x9E", f);
+    }
+    fclose(f);
+    printf("wrote %s (%d keys)\n", path, HK_COUNT);
+    return 0;
+}
+
 static int parse_args(int argc, char **argv, float *zoom)
 {
     *zoom = 1.0f;
     for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--ha-template") && i + 1 < argc) return write_ha_template(argv[i + 1]) == 0 ? 0 : 1;
         if (!strcmp(argv[i], "--shots") && i + 1 < argc) return run_shots(argv[i + 1]) == 0 ? 0 : 1;
         if (!strcmp(argv[i], "--zoom") && i + 1 < argc) *zoom = (float)atof(argv[++i]);
     }

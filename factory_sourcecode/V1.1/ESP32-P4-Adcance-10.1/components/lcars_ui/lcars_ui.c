@@ -725,6 +725,20 @@ static void tab_btn_cb(lv_event_t *e)
     lcars_ui_show_tab((lcars_tab_t)(intptr_t)lv_event_get_user_data(e));
 }
 
+#if LVGL_VERSION_MAJOR >= 9
+/* LVGL 9 keeps this struct private (lv_obj_event_private.h); its layout is
+ * just the point being tested and the result. */
+struct _lv_hit_test_info_t {
+    const lv_point_t *point;
+    bool res;
+};
+#endif
+
+static bool point_in(const lv_area_t *a, const lv_point_t *p)
+{
+    return p->x >= a->x1 && p->x <= a->x2 && p->y >= a->y1 && p->y <= a->y2;
+}
+
 /* Elbow segments in the sidebar look like buttons, so make them act as
  * ones: flash while pressed, then jump to a tab. */
 static void elbow_cb(lv_event_t *e)
@@ -737,7 +751,7 @@ static void elbow_cb(lv_event_t *e)
         lv_hit_test_info_t *info = lv_event_get_param(e);
         lv_area_t cut;
         lv_obj_get_coords(lv_obj_get_child(c, 1), &cut);
-        info->res = !_lv_area_is_point_on(&cut, info->point, 0);
+        info->res = !point_in(&cut, info->point);
         return;
     }
     if (code == LV_EVENT_PRESSED) {
