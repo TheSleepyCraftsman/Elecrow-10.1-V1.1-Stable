@@ -182,6 +182,7 @@ lvgl:
 # Battery co-processor (STC8H1K on the touch I2C bus)
 stc8:
   id: battery
+  update_interval: 2s   # catch plug/unplug quickly; smoothing runs on its own clock
   battery_level:
     name: Battery
   raw_level:

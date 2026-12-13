@@ -77,6 +77,16 @@ void STC8Battery::update() {
   }
   this->status_clear_warning();
   this->smooth_(this->raw_level_, this->charging_);
+  {  // trace: one line whenever anything moves
+    static int p_raw = -1, p_state = -1, p_shown = -2;
+    static uint32_t p_mv = 0;
+    int dmv = (int) this->bat_mv_ - (int) p_mv;
+    if (this->raw_level_ != p_raw || this->state_ != p_state || this->shown_ != p_shown || dmv > 15 || dmv < -15) {
+      ESP_LOGD(TAG, "trace chip %u%% %u mV state %u -> showing %d%%%s", this->raw_level_, (unsigned) this->bat_mv_,
+               this->state_, this->shown_, this->charging_ ? "+" : "");
+      p_raw = this->raw_level_; p_state = this->state_; p_shown = this->shown_; p_mv = this->bat_mv_;
+    }
+  }
   if (this->level_sensor_ != nullptr)
     this->level_sensor_->publish_state(this->shown_);
   if (this->raw_level_sensor_ != nullptr)
