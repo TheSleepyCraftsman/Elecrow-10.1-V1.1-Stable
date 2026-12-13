@@ -75,8 +75,10 @@ display:
     vsync_front_porch: 12
     auto_clear_enabled: false
     update_interval: never
-    # EK79007 vendor registers, from espressif/esp_lcd_ek79007
+    # EK79007 vendor registers, from espressif/esp_lcd_ek79007.
+    # 0xB2 = 0x10 selects 2-lane DSI; the panel defaults to 4-lane and stays blank without it.
     init_sequence:
+      - [0xB2, 0x10]
       - [0x80, 0x8B]
       - [0x81, 0x78]
       - [0x82, 0x84]
