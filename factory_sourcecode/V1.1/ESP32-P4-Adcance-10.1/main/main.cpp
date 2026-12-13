@@ -131,7 +131,7 @@ void touch_detect_task(void *param)
 /*
  * The STC8 reports a percentage derived from battery voltage. Charging lifts
  * the terminal voltage, so its figure jumps (13% -> 53% on plug-in) and drops
- * back on unplug. Show a steadier estimate instead:
+ * back on unplug (~20 points on this unit). Show a steadier estimate instead:
  *   charging: start from the last on-battery value and climb at a realistic
  *             rate, never above the STC8 figure and never downward;
  *   battery:  never rise, and fall at most 1% per 15 s toward the STC8 figure
@@ -139,6 +139,7 @@ void touch_detect_task(void *param)
  */
 #define BATT_CHG_PCT_PER_MIN 0.7f   /* ~2.5 h empty to full; tune to the pack */
 #define BATT_DROP_STEP_US    (15 * 1000000LL)
+#define BATT_CHG_INFLATION   20     /* STC8 reads ~20 points high while charging */
 
 static int lcars_battery_pct(void)
 {
@@ -154,7 +155,10 @@ static int lcars_battery_pct(void)
     bool chg = bat_state == 1 || bat_state == 2;
     int64_t now = esp_timer_get_time();
 
-    if (shown < 0) shown = raw;                 /* first reading: nothing better */
+    if (shown < 0) {                            /* first reading */
+        shown = raw;
+        if (chg) shown = raw > BATT_CHG_INFLATION ? raw - BATT_CHG_INFLATION : 0;
+    }
     if (chg) {
         if (!was_chg) {
             chg_base = shown;
