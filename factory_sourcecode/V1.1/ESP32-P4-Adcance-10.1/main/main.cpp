@@ -128,12 +128,54 @@ void touch_detect_task(void *param)
  * LCARS HAL callbacks. They run in the LVGL task once a second, so they only
  * read the values battery_info_task caches (no I2C here).
  */
+/*
+ * The STC8 reports a percentage derived from battery voltage. Charging lifts
+ * the terminal voltage, so its figure jumps (13% -> 53% on plug-in) and drops
+ * back on unplug. Show a steadier estimate instead:
+ *   charging: start from the last on-battery value and climb at a realistic
+ *             rate, never above the STC8 figure and never downward;
+ *   battery:  never rise, and fall at most 1% per 15 s toward the STC8 figure
+ *             (rides out the post-unplug overshoot and load dips).
+ */
+#define BATT_CHG_PCT_PER_MIN 0.7f   /* ~2.5 h empty to full; tune to the pack */
+#define BATT_DROP_STEP_US    (15 * 1000000LL)
+
 static int lcars_battery_pct(void)
 {
+    static int shown = -1;
+    static bool was_chg = false;
+    static int chg_base = 0;
+    static int64_t chg_start = 0, last_drop = 0;
+
     if (bat_voltage == 0) {
         return -1; /* STC8 not read yet */
     }
-    return bat_level > 100 ? 100 : (int)bat_level;
+    int raw = bat_level > 100 ? 100 : (int)bat_level;
+    bool chg = bat_state == 1 || bat_state == 2;
+    int64_t now = esp_timer_get_time();
+
+    if (shown < 0) shown = raw;                 /* first reading: nothing better */
+    if (chg) {
+        if (!was_chg) {
+            chg_base = shown;
+            chg_start = now;
+        }
+        int est = chg_base + (int)((now - chg_start) / 60000000.0f * BATT_CHG_PCT_PER_MIN);
+        if (est > raw) est = raw;
+        if (est > shown) shown = est;
+    } else {
+        if (was_chg) last_drop = now;            /* fresh unplug: start the clock */
+        if (raw < shown && now - last_drop >= BATT_DROP_STEP_US) {
+            shown--;
+            last_drop = now;
+        }
+    }
+    if (chg != was_chg) {
+        ESP_LOGI(TAG, "battery %s: showing %d%% (STC8 %d%%, %lu mV)", chg ? "charging" : "on battery", shown, raw,
+                 (unsigned long)bat_voltage);
+    }
+    was_chg = chg;
+    return shown > 100 ? 100 : shown;
 }
 
 static bool lcars_is_charging(void)
@@ -203,6 +245,9 @@ extern "C" void app_main(void)
     xTaskCreate(battery_info_task, "battery_info_task", 4096, NULL, 3, &battery_info_task_handle);
     xTaskCreate(touch_detect_task, "touch_detect_task", 2048, NULL, 3, NULL);
 
+#if !CONFIG_LCARS_UI_ENABLE
+    /* Elecrow splash (logo drop + loading bar, ~13 s). Cosmetic only, so the
+     * LCARS build skips it and builds the console straight away. */
     bsp_display_lock(0);
     elecrow_screen();
     bsp_display_unlock();
@@ -211,6 +256,7 @@ extern "C" void app_main(void)
     {
         vTaskDelay(10 / portTICK_PERIOD_MS);
     }
+#endif
 
 
 #if CONFIG_LCARS_UI_ENABLE
@@ -222,7 +268,7 @@ extern "C" void app_main(void)
     lcars_hal_esp_init(&lcars_cbs, CONFIG_LCARS_UI_DEFAULT_BACKLIGHT);
 
     bsp_display_lock(0);
-    /* Build on a fresh screen so the splash screen's objects stay out of the way */
+    /* Build on a fresh screen (the Brookesia build leaves its splash behind) */
     lv_obj_t *lcars_scr = lv_obj_create(NULL);
     lcars_ui_create(lcars_scr);
     lv_scr_load(lcars_scr);
