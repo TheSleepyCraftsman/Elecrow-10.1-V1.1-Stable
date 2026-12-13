@@ -614,7 +614,7 @@ static void press_cb(lv_event_t *e)
 /* ------------------------------------------------------------------ */
 /* Global UI state                                                     */
 /* ------------------------------------------------------------------ */
-static const char *const TAB_NAMES[LCARS_TAB_COUNT] = { "OPS", "MESH", "HOLIDAY", "REPLICATOR", "SYSTEM" };
+static const char *const TAB_NAMES[LCARS_TAB_COUNT] = { "OPS", "ZIGBEE", "HOLIDAY", "REPLICATOR", "SYSTEM" };
 static const char *const TAB_CODES[LCARS_TAB_COUNT] = { "01", "02", "03", "04", "05" };
 static const char *const TAB_TITLES[LCARS_TAB_COUNT] = {
     "OPERATIONS OVERVIEW", "ZIGBEE MESH  //  LQI", "HOLIDAY OPERATIONS",

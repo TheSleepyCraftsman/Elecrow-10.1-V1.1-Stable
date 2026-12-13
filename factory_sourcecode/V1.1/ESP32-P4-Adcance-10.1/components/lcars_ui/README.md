@@ -22,7 +22,7 @@ The tabs mirror the HA "Overview" dashboard views. Every value is live.
 | # | Tab | Contents | HA view |
 |---|-----|----------|---------|
 | 1 | OPS | Alert condition, house load (Zigbee outlets), outside temp / humidity, status of HA link, Z2M bridge, water leak, fuses, WLED and ESPHome; Christmas / Zigbee main / porch / garage controls | Home, Bridge Console |
-| 2 | MESH | 15 Zigbee2MQTT devices on an LQI scope (rings: routers, bulbs, end devices) and LQI bars; permit join | Z2M Diagnostics |
+| 2 | ZIGBEE | 15 Zigbee2MQTT devices on an LQI scope (rings: routers, bulbs, end devices) and LQI bars; permit join, bridge state | Z2M Diagnostics |
 | 3 | HOLIDAY | Christmas lighting, auto schedule (dusk to 20:30), ALL DARK (two-tap), 6 WLED (on/off, brightness, preset), 5 ESPHome relay nodes | Holiday Ops |
 | 4 | REPLICATOR | Kobra S1 progress, job, layers, time; nozzle / bed temps with 5-min chart; printer power; pause / resume / cancel (two-tap); ACE Pro slots; gantry jog and homing | Replicator Bay |
 | 5 | SYSTEM | Backlight, heap / PSRAM / battery bars, HA link diagnostics, alert mode (green / yellow / red / blue / gray / black) | - |
