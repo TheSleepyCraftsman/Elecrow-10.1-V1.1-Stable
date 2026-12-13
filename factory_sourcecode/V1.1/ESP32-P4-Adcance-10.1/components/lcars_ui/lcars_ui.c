@@ -72,18 +72,18 @@ LV_FONT_DECLARE(lcars_font_56)
 /* ------------------------------------------------------------------ */
 #define COL_BLACK   0x000000
 #define COL_ORANGE  0xFF9900
-#define COL_GOLD    0xFFCC66
+#define COL_GOLD    0xFFBB44
 #define COL_PEACH   0xFFCC99
 #define COL_TAN     0xDDAA77
 #define COL_LILAC   0xCC99CC
 #define COL_PURPLE  0x9977CC
 #define COL_VIOLET  0x9999FF
-#define COL_SKY     0x99CCFF
-#define COL_ICE     0x77AAEE
+#define COL_SKY     0x66CCFF
+#define COL_ICE     0x5588FF
 #define COL_BLUE    0x2F5FD0   /* D-pad circle */
 #define COL_AMBER   0xFFAA00   /* D-pad cross  */
-#define COL_RED     0xDD4444
-#define COL_GREEN   0x66CC99
+#define COL_RED     0xFF4444
+#define COL_GREEN   0x44CC88
 #define COL_WHITE   0xFFF2DD
 #define COL_TRACK   0x2A3142   /* gauge / bar tracks: slate, not brown */
 #define COL_PANEL   0x0C101B   /* navy fill inside bays, lifts contrast */
