@@ -660,6 +660,7 @@ static struct {
     lv_obj_t *mesh_val[MESH_N];
     lv_obj_t *mesh_name[MESH_N];
     lv_obj_t *mesh_detail;
+    lv_obj_t *bridge_box, *bridge_lbl;
     int mesh_sel;
 
     /* holiday */
@@ -989,7 +990,11 @@ static void build_mesh(lv_obj_t *pnl)
         ui.mesh_bar[i] = hbar(row, 136, 6, 160, 12, 255, lqi_col(-1));
         ui.mesh_val[i] = text_at(row, "--", F16, COL_TAN, 306, 2);
     }
-    tog_pill(b, 0, 366, 346, 34, COL_LILAC, SH_PILL, "PERMIT JOIN", F20, HK_PERMIT_JOIN, HA_E_PERMIT_JOIN);
+    tog_pill(b, 0, 366, 214, 34, COL_LILAC, SH_PILL, "PERMIT JOIN", F20, HK_PERMIT_JOIN, HA_E_PERMIT_JOIN);
+    /* Zigbee2MQTT bridge state: read-only pill beside Permit Join */
+    ui.bridge_box = box(b, 222, 366, 124, 34, COL_TAN, LV_RADIUS_CIRCLE);
+    ui.bridge_lbl = text(ui.bridge_box, "BRIDGE --", F20, COL_BLACK);
+    lv_obj_center(ui.bridge_lbl);
     ui.mesh_sel = -1;
     mesh_select(0);
 }
@@ -1007,6 +1012,14 @@ static void refresh_mesh(void)
         themed(ui.mesh_node[i], c, K_BG);
     }
     if (ui.mesh_sel >= 0) mesh_select(ui.mesh_sel);
+
+    bool avail = lcars_ha_is_avail(HK_Z2M_BRIDGE), up = avail && lcars_ha_is_on(HK_Z2M_BRIDGE);
+    const char *bt = !avail ? "BRIDGE --" : up ? "BRIDGE UP" : "BRIDGE DOWN";
+    if (strcmp(lv_label_get_text(ui.bridge_lbl), bt)) {
+        lv_label_set_text(ui.bridge_lbl, bt);
+        lv_obj_center(ui.bridge_lbl);
+    }
+    themed(ui.bridge_box, !avail ? COL_TAN : up ? COL_GREEN : COL_RED, K_BG);
 }
 
 /* ------------------------------------------------------------------ */
