@@ -128,7 +128,7 @@ static int run_shots(const char *dir)
 {
     static const char *const names[] = { "1_ops", "2_zigbee", "3_holiday", "4_replicator", "5_system" };
     char path[512];
-    hal_sim_fix_time(2026, 12, 12, 21, 47, 9, 345);
+    hal_sim_fix_time(2026, 12, 12, 21, 15, 9, 345);
     lvgl_init();
     lcars_ui_create(lv_scr_act());
     pump(200);

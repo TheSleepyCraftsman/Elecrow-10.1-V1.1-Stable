@@ -734,7 +734,7 @@ static void build_frame(lv_obj_t *root)
     lv_obj_t *e1 = elbow(root, 0, 0, 470, 96, SIDE_W, BAR_H, 46, 22, COL_ORANGE, true);
     elbow_make_button(e1, LCARS_TAB_OPS);
     ui.flash[ui.nflash++] = lv_obj_get_user_data(e1);
-    lv_obj_t *l = text(e1, "LCARS 47", F20, COL_BLACK);
+    lv_obj_t *l = text(e1, "LCARS", F20, COL_BLACK);
     lv_obj_set_pos(l, 10, 40);
     box(root, 470 + GAP, 96 - BAR_H, 120, BAR_H, COL_LILAC, 0);
     box(root, 596 + GAP, 96 - BAR_H, 60, BAR_H, COL_VIOLET, 0);
