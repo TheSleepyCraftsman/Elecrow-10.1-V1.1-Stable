@@ -1,0 +1,182 @@
+# Step 1 of the ESPHome experiment: does ESPHome drive this panel cleanly?
+# Display + touch + backlight + one LVGL test screen. No Wi-Fi yet.
+# Elecrow CrowPanel Advance 10.1" (ESP32-P4, EK79007 1024x600 MIPI-DSI, GT911).
+
+esphome:
+  name: lcars-p4
+  friendly_name: LCARS P4
+
+esp32:
+  variant: esp32p4
+  flash_size: 16MB
+  cpu_frequency: 360MHz
+  framework:
+    type: esp-idf
+    # This unit flickers unless built with IDF 5.5.0 and the PSRAM LDO at 1.9 V.
+    version: 5.5.0
+    sdkconfig_options:
+      CONFIG_ESP_LDO_VOLTAGE_PSRAM_1900_MV: y
+      CONFIG_ESP_LDO_VOLTAGE_PSRAM_DOMAIN: "1900"
+      # 200 MHz PSRAM is gated behind experimental features in IDF 5.5.0,
+      # same as the factory sdkconfig; without this it silently drops to 20 MHz.
+      CONFIG_IDF_EXPERIMENTAL_FEATURES: y
+      CONFIG_SPIRAM_SPEED_200M: y
+      CONFIG_SPIRAM_XIP_FROM_PSRAM: y
+
+psram:
+  mode: hex
+  speed: 200MHz
+
+logger:
+  level: INFO
+  hardware_uart: UART0   # CH340 on COM7; the default is the P4's own USB port
+
+esp_ldo:
+  - channel: 3          # LDO_VO3 -> VDD_MIPI_DPHY
+    voltage: 2.5V
+
+i2c:
+  sda: GPIO45
+  scl: GPIO46
+  frequency: 400kHz
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO31
+    frequency: 30000Hz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 0s
+    initial_state:
+      brightness: 70%
+
+display:
+  - platform: mipi_dsi
+    id: panel
+    model: CUSTOM
+    dimensions:
+      width: 1024
+      height: 600
+    color_order: RGB
+    pclk_frequency: 51MHz
+    lanes: 2
+    lane_bit_rate: 900Mbps
+    hsync_pulse_width: 70
+    hsync_back_porch: 160
+    hsync_front_porch: 160
+    vsync_pulse_width: 10
+    vsync_back_porch: 23
+    vsync_front_porch: 12
+    auto_clear_enabled: false
+    update_interval: never
+    # EK79007 vendor registers, from espressif/esp_lcd_ek79007
+    init_sequence:
+      - [0x80, 0x8B]
+      - [0x81, 0x78]
+      - [0x82, 0x84]
+      - [0x83, 0x88]
+      - [0x84, 0xA8]
+      - [0x85, 0xE3]
+      - [0x86, 0x88]
+
+touchscreen:
+  - platform: gt911
+    id: touch
+    display: panel
+    interrupt_pin: GPIO42
+    reset_pin: GPIO40
+
+lvgl:
+  displays: [panel]
+  touchscreens: [touch]
+  buffer_size: 100%
+  full_refresh: true
+  bg_color: 0x000000
+  pages:
+    - id: test_page
+      bg_color: 0x000000
+      widgets:
+        - obj:
+            x: 0
+            y: 0
+            width: 260
+            height: 96
+            radius: 0
+            bg_color: 0xFF9900
+            border_width: 0
+        - obj:
+            x: 0
+            y: 104
+            width: 160
+            height: 496
+            radius: 0
+            bg_color: 0xCC99CC
+            border_width: 0
+        - label:
+            x: 280
+            y: 20
+            text: "ESPHOME // PANEL TEST"
+            text_color: 0xFF9900
+            text_font: montserrat_40
+        - obj:
+            x: 200
+            y: 140
+            width: 260
+            height: 120
+            bg_color: 0x66CCFF
+            border_width: 0
+        - obj:
+            x: 480
+            y: 140
+            width: 260
+            height: 120
+            bg_color: 0x44CC88
+            border_width: 0
+        - obj:
+            x: 760
+            y: 140
+            width: 240
+            height: 120
+            bg_color: 0xFF4444
+            border_width: 0
+        - button:
+            id: tap_btn
+            x: 200
+            y: 300
+            width: 400
+            height: 100
+            bg_color: 0xFFBB44
+            widgets:
+              - label:
+                  id: tap_lbl
+                  align: CENTER
+                  text: "TAP TEST"
+                  text_color: 0x000000
+                  text_font: montserrat_28
+            on_press:
+              - lvgl.label.update:
+                  id: tap_lbl
+                  text: !lambda |-
+                    static int n = 0;
+                    return std::string("TAPS ") + std::to_string(++n);
+        - label:
+            id: up_lbl
+            x: 200
+            y: 440
+            text: "UP 0 S"
+            text_color: 0xDDAA77
+            text_font: montserrat_28
+
+interval:
+  - interval: 1s
+    then:
+      - lvgl.label.update:
+          id: up_lbl
+          text: !lambda |-
+            return std::string("UP ") + std::to_string(millis() / 1000) + " S";
