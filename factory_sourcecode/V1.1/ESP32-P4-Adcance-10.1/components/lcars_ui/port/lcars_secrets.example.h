@@ -12,5 +12,5 @@
 
 #define LCARS_WIFI_SSID     ""
 #define LCARS_WIFI_PASSWORD ""
-#define LCARS_HA_URL        "http://10.0.1.205:8123"
+#define LCARS_HA_URL        "http://homeassistant.local:8123"
 #define LCARS_HA_TOKEN      ""
